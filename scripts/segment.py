@@ -8,11 +8,12 @@ import numpy as np
 from iris import SIDE, C, S, encode, require
 
 MODEL = Path(__file__).resolve().parents[1] / "models" / "iris.onnx"
-SHA256 = "1228a1c760791749fceeedf9322e24f098aac80234368e1beee156e1e8fa57e7"
+SHA256 = "3cc14fc21bb019eb3f1a70db961e35ad8f7f1513e5016b89959aae5ea9b3198d"
 
 
 class Segmenter:
-    def __init__(self, path=MODEL):
+    def __init__(self, path=MODEL, *, fast=False):
+        self.size = (416, 320) if fast else (640, 480)
         import onnxruntime as ort
 
         ort.disable_telemetry_events()
@@ -31,14 +32,17 @@ class Segmenter:
 
     def predict(self, gray):
         require(gray.ndim == 2 and gray.dtype == np.uint8, "需要 8 位灰度图")
-        x = cv2.resize(gray, (640, 480)).astype(np.float32) / 255
+        x = cv2.resize(gray, self.size).astype(np.float32) / 255
         means = np.array([0.485, 0.456, 0.406], np.float32)[:, None, None]
         std = np.array([0.229, 0.224, 0.225], np.float32)[:, None, None]
         try:
             prob = self.session.run(None, {self.name: ((x - means) / std)[None]})[0][0]
         except Exception as exc:
             raise RuntimeError("ONNX 推理失败") from exc
-        require(prob.shape == (4, 480, 640) and np.isfinite(prob).all(), "模型输出异常")
+        require(
+            prob.shape == (4, *self.size[::-1]) and np.isfinite(prob).all(),
+            "模型输出异常",
+        )
         eye, iris, pupil, lashes = [
             cv2.resize(ch, gray.shape[::-1], interpolation=cv2.INTER_NEAREST) > 0.5
             for ch in prob

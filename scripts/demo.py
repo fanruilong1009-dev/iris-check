@@ -41,3 +41,20 @@ def motion(base, i):
     mat = cv2.getRotationMatrix2D((w / 2, h / 2), 3 * np.sin(i / 14), 1)
     mat[:, 2] += [w * 0.12 * np.sin(i / 28), 8 * np.cos(i / 10)]
     return cv2.warpAffine(base, mat, (w, h), borderMode=cv2.BORDER_REFLECT)
+
+
+def response(base, action):
+    """Generate synthetic challenge frames without changing the detector."""
+    if action == "center":
+        return base
+    frame = base.copy()
+    if action == "blink":
+        cv2.ellipse(frame, (480, 270), (204, 168), 0, 0, 360, (109, 126, 146), -1)
+        cv2.line(frame, (280, 270), (680, 270), (26, 30, 38), 12)
+    elif action in ("left", "right"):
+        dx = 54 if action == "left" else -54
+        cv2.circle(frame, (480, 270), 151, (204, 204, 204), -1)
+        iris = base[120:421, 330:631]
+        mask = cv2.circle(np.zeros((301, 301), np.uint8), (150, 150), 150, 255, -1)
+        cv2.copyTo(iris, mask, frame[120:421, 330 + dx : 631 + dx])
+    return frame

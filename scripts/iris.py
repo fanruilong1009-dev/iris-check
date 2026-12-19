@@ -30,10 +30,10 @@ def read_gray(path):
 
 def extract(path, engine="classic"):
     a = read_gray(path)
-    if engine == "ai":
+    if engine in ("ai", "fast"):
         from segment import Segmenter, extract_ai
 
-        code, info = extract_ai(a, Segmenter())
+        code, info = extract_ai(a, Segmenter(fast=engine == "fast"))
         info.pop("mask")
         return code, info
     return extract_gray(a)
@@ -130,7 +130,9 @@ def run():
     parser.add_argument("photo")
     parser.add_argument("--eye", choices=["left", "right"])
     parser.add_argument("--vault", type=Path)
-    parser.add_argument("--engine", choices=["classic", "ai"], default="classic")
+    parser.add_argument(
+        "--engine", choices=["classic", "ai", "fast"], default="classic"
+    )
     args = parser.parse_args()
     code, info = extract(args.photo, args.engine)
     info["engine"] = args.engine
@@ -141,7 +143,9 @@ def run():
     key = bytes.fromhex(os.environ.pop("IRIS_KEY", ""))
     require(len(key) == 32, "需要独立的 32 字节 IRIS_KEY")
     cipher = AESGCM(key)
-    prefix = "iris-ai-v1/" if args.engine == "ai" else "iris-v1/"
+    prefix = {"classic": "iris-v1/", "ai": "iris-ai-v1/", "fast": "iris-fast-v1/"}[
+        args.engine
+    ]
     aad = (prefix + args.eye).encode()
     if args.action == "enroll":
         nonce = os.urandom(12)

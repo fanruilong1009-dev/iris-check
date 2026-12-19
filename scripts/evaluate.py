@@ -56,10 +56,10 @@ def load_rows(manifest):
 def evaluate(manifest, threshold, engine="classic"):
     require(0 < threshold < 1, "需要预先指定 0 和 1 之间的实验阈值")
     rows = load_rows(manifest)
-    if engine == "ai":
+    if engine in ("ai", "fast"):
         from segment import Segmenter, extract_ai
 
-        model = Segmenter()
+        model = Segmenter(fast=engine == "fast")
     seen = set()
     refs = {}
     probes = []
@@ -71,7 +71,11 @@ def evaluate(manifest, threshold, engine="classic"):
         seen.add(digest)
         start = perf_counter()
         try:
-            code, _ = extract_ai(gray, model) if engine == "ai" else extract_gray(gray)
+            code, _ = (
+                extract_ai(gray, model)
+                if engine in ("ai", "fast")
+                else extract_gray(gray)
+            )
         except ValueError:
             code = None
         timings.append((perf_counter() - start) * 1000)
@@ -121,7 +125,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--threshold", type=float, required=True)
-    parser.add_argument("--engine", choices=("classic", "ai"), default="classic")
+    parser.add_argument(
+        "--engine", choices=("classic", "ai", "fast"), default="classic"
+    )
     args = parser.parse_args()
     try:
         print(

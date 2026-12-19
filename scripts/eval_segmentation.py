@@ -90,12 +90,12 @@ def reference(index):
     return mask.astype(bool)
 
 
-def main(folder):
+def main(folder, fast=False):
     manifest = Path(__file__).resolve().parents[1] / "docs" / "visible.json"
     expected = {
         r["index"]: r["sha256"] for r in json.loads(manifest.read_text())["images"]
     }
-    model = Segmenter()
+    model = Segmenter(fast=fast)
     model.predict(np.zeros((480, 640), np.uint8))
     rows = []
     for i in LABELS:
@@ -126,6 +126,7 @@ def main(folder):
     print(
         json.dumps(
             {
+                "resolution": model.size,
                 "model_sha256": SHA256,
                 "images": rows,
                 "mean_iou": round(np.mean([r["iou"] for r in rows]), 4),
@@ -140,4 +141,6 @@ def main(folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
-    main(parser.parse_args().folder)
+    parser.add_argument("--fast", action="store_true")
+    args = parser.parse_args()
+    main(args.folder, args.fast)

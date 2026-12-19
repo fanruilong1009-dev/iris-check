@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from camera import QApplication, Window
 
 
-def test(ai=False):
+def test(ai=False, fast=False):
     app = QApplication.instance() or QApplication([])
     window = Window(demo=True)
     window.show()
@@ -21,8 +21,8 @@ def test(ai=False):
 
     try:
         until(lambda: window.ready)
-        if ai:
-            window.tracking.setCurrentIndex(2)
+        if ai or fast:
+            window.tracking.setCurrentIndex(3 if fast else 2)
             until(lambda: window.ready)
             assert window.frames == 7
         window.compare.click()
@@ -31,7 +31,9 @@ def test(ai=False):
         assert not window.samples and not window.refs
         window.enroll.click()
         until(lambda: window.mode is None)
-        assert ("ai-l" if ai else "l") in window.refs, window.result.text()
+        assert ("fast-l" if fast else "ai-l" if ai else "l") in window.refs, (
+            window.result.text()
+        )
         window.compare.click()
         until(lambda: window.mode is None)
         print(window.result.text())
@@ -39,10 +41,41 @@ def test(ai=False):
         if os.environ.get("IRIS_DEMO_SCREENSHOT"):
             app.processEvents()
             assert window.grab().save(os.environ["IRIS_DEMO_SCREENSHOT"])
+        window.live.click()
+        until(lambda: window.challenge is not None or window.mode is None)
+        assert window.challenge is not None, window.result.text()
+        window.cancel.click()
+        assert (
+            window.detector is None
+            and window.anchor is None
+            and window.challenge is None
+        )
+        window.live.click()
+        until(
+            lambda: (
+                window.mode is None
+                or (
+                    window.challenge
+                    and window.challenge.index >= 1
+                    and window.challenge.target in ("left", "right")
+                )
+            )
+        )
+        if os.environ.get("IRIS_ACTION_SCREENSHOT") and window.mode:
+            time.sleep(0.09)
+            app.processEvents()
+            assert window.grab().save(os.environ["IRIS_ACTION_SCREENSHOT"])
+        until(lambda: window.mode is None)
+        print(window.result.text())
+        assert "模拟动作完成" in window.result.text()
+        assert not window.samples and window.anchor is None
     finally:
         window.close()
     assert not window.worker.is_alive() and not window.refs
 
 
 if __name__ == "__main__":
-    test(ai=os.environ.get("IRIS_TEST_AI") == "1")
+    test(
+        ai=os.environ.get("IRIS_TEST_AI") == "1",
+        fast=os.environ.get("IRIS_TEST_FAST") == "1",
+    )

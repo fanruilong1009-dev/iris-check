@@ -1,0 +1,61 @@
+{
+  "resolution": [
+    640,
+    480
+  ],
+  "model_sha256": "3cc14fc21bb019eb3f1a70db961e35ad8f7f1513e5016b89959aae5ea9b3198d",
+  "images": [
+    {
+      "index": 0,
+      "sha256": "e6917f9b9ebdec1c1393defec8bbefc4058db3275976bb5721d47cebb2916e3a",
+      "iou": 0.642,
+      "dice": 0.782,
+      "ms": 984.8
+    },
+    {
+      "index": 1,
+      "sha256": "82ddaed359b8fc8cd2fdc45aece43dece0008dd6e2a0c870c9d834c0e876dacc",
+      "iou": 0.8911,
+      "dice": 0.9424,
+      "ms": 978.5
+    },
+    {
+      "index": 2,
+      "sha256": "7dae087d6a76b6e0666f73cb7fc4ecc9cdd4d63b6a684bc28b2d057f8b19da3e",
+      "iou": 0.884,
+      "dice": 0.9384,
+      "ms": 826.3
+    },
+    {
+      "index": 3,
+      "sha256": "3f8c89e8cc326594d5e5a347d78787a56586b886822c4d9949751060aae502d0",
+      "iou": 0.969,
+      "dice": 0.9843,
+      "ms": 671.1
+    },
+    {
+      "index": 5,
+      "sha256": "543a61bd54e09b64ef33971dcb2599455455cd356deb9dfaf7bfd524257cd6fb",
+      "iou": 0.9693,
+      "dice": 0.9844,
+      "ms": 692.0
+    },
+    {
+      "index": 7,
+      "sha256": "60d4a05ae793f1fdc7843096e64caf518f4fa27b4eec0e3a683c3e287c442511",
+      "iou": 0.7469,
+      "dice": 0.8551,
+      "ms": 766.4
+    },
+    {
+      "index": 8,
+      "sha256": "36087f3de5926403cf8cf794b62cac15d89f8db088daafdb51b91b544550cade",
+      "iou": 0.9245,
+      "dice": 0.9608,
+      "ms": 707.8
+    }
+  ],
+  "mean_iou": 0.861,
+  "mean_dice": 0.9211,
+  "median_ms": 766.4
+}

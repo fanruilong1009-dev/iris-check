@@ -10,7 +10,8 @@ from threading import Event, Thread
 
 import cv2
 import numpy as np
-from iris import distance
+from challenge import PROMPTS, Challenge, Detector
+from iris import distance, require
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
@@ -22,10 +23,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
-from scan import FRAMES, TOP, analyze, fuse
+from scan import FRAMES, MAX_DRIFT, TOP, analyze, fuse
 
 STYLE = """
 QWidget {background:#0b111b;color:#e7eef9;font-size:14px}
@@ -111,9 +113,10 @@ def preview(frame, sample, auto):
 def stream(demo, index, stop, config, out):
     cap = None
     model = None
+    model_index = None
     try:
         if demo:
-            from demo import eye, motion
+            from demo import eye, motion, response
 
             base = eye()
         else:
@@ -126,27 +129,33 @@ def stream(demo, index, stop, config, out):
                 stop.wait(0.008)
                 continue
             started = time.monotonic()
-            generation, tracking = config[0]
-            ai = tracking == 2
+            generation, tracking, action = config[0]
+            ai = tracking >= 2
             if demo:
-                frame = motion(base, i)
+                frame = response(base, action) if action else motion(base, i)
             else:
                 ok, frame = cap.read()
                 if not ok:
                     out.put("无法读取画面，请检查摄像头权限和占用情况")
                     return
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            if action in PROMPTS:
+                out.put((generation, preview(frame, None, True), None, "", gray))
+                stop.wait(0.06)
+                continue
             try:
-                if ai and model is None:
+                if ai and model_index != tracking:
                     from segment import Segmenter
 
                     try:
-                        model = Segmenter()
+                        model = Segmenter(fast=tracking == 3)
+                        model_index = tracking
                     except (OSError, ValueError, ImportError, RuntimeError) as exc:
                         raise ValueError(
                             "模型不可用，请检查文件和依赖或切回经典模式"
                         ) from exc
                 sample = analyze(
-                    cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY),
+                    gray,
                     tracking == 0,
                     model if ai else None,
                 )
@@ -158,7 +167,15 @@ def stream(demo, index, stop, config, out):
             except ValueError as exc:
                 sample = None
                 hint = str(exc)
-            out.put((generation, preview(frame, sample, tracking == 0), sample, hint))
+            out.put(
+                (
+                    generation,
+                    preview(frame, sample, tracking == 0),
+                    sample,
+                    hint,
+                    gray if action == "anchor" else None,
+                )
+            )
             i += 1
             stop.wait(max(0, 0.08 - (time.monotonic() - started)))
     except (cv2.error, OSError, RuntimeError, ImportError, ValueError) as exc:
@@ -202,16 +219,20 @@ class Window(QWidget):
         self.count = 0
         self.stop = Event()
         self.out = Queue(1)
-        self.config = [(0, 0)]
+        self.config = [(0, 0, None)]
+        self.challenge = None
+        self.detector = None
+        self.anchor = None
+        self.deadline = None
         self.frames = FRAMES
-        self.setWindowTitle("Iris Check  •  v0.3")
+        self.setWindowTitle("Iris Check  •  v0.4")
         self.setStyleSheet(STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(16)
         top = QHBoxLayout()
         top.addWidget(label("Iris Check", "title"))
-        top.addWidget(label("   /   虹膜采集实验室     v0.3", "muted"))
+        top.addWidget(label("   /   虹膜采集实验室     v0.4", "muted"))
         top.addStretch()
         top.addWidget(
             label(
@@ -232,7 +253,12 @@ class Window(QWidget):
         header.addStretch()
         self.tracking = QComboBox()
         self.tracking.addItems(
-            ["经典 · 自动定位", "经典 · 手动居中", "AI 分割 · 单眼居中"]
+            [
+                "经典 · 自动定位",
+                "经典 · 手动居中",
+                "AI 分割 · 单眼居中",
+                "AI 快速 · 单眼居中",
+            ]
         )
         header.addWidget(self.tracking)
         col.addLayout(header)
@@ -242,9 +268,39 @@ class Window(QWidget):
         col.addWidget(self.feed)
         self.hint = label("请将一只眼睛靠近镜头", "accent")
         col.addWidget(self.hint)
-        right, metrics = panel()
+        right, side = panel()
         body.addWidget(right)
         right.setFixedWidth(290)
+        self.stack = QStackedWidget()
+        self.stack.setStyleSheet("QStackedWidget {background:transparent}")
+        side.addWidget(self.stack)
+        quality = QWidget()
+        quality.setStyleSheet("background:transparent")
+        metrics = QVBoxLayout(quality)
+        metrics.setContentsMargins(0, 0, 0, 0)
+        metrics.setSpacing(12)
+        self.stack.addWidget(quality)
+        guide = QWidget()
+        guide.setStyleSheet("background:transparent")
+        steps = QVBoxLayout(guide)
+        steps.setContentsMargins(0, 0, 0, 0)
+        self.counter = label("动作挑战", "muted")
+        steps.addWidget(self.counter)
+        self.gesture = label("", "score")
+        self.gesture.setAlignment(Qt.AlignCenter)
+        self.instruction = label("", "accent")
+        self.instruction.setAlignment(Qt.AlignCenter)
+        steps.addStretch()
+        steps.addWidget(self.gesture)
+        steps.addWidget(self.instruction)
+        steps.addStretch()
+        self.stepbars = [bar() for _ in range(4)]
+        stages = QHBoxLayout()
+        for item in self.stepbars:
+            stages.addWidget(item)
+        steps.addLayout(stages)
+        steps.addWidget(label("每步完成后回正，等待下一条指令。", "muted"))
+        self.stack.addWidget(guide)
         metrics.addWidget(label("画面质量  /  100"))
         self.score = label("—", "score")
         metrics.addWidget(self.score)
@@ -272,15 +328,21 @@ class Window(QWidget):
             self.group.addButton(btn, i)
             btn.setChecked(i == 0)
             eyes.addWidget(btn)
-        metrics.addLayout(eyes)
+        side.addLayout(eyes)
         actions = QHBoxLayout()
         self.result = label("请先录入，再用同一只眼比对")
         actions.addWidget(self.result, 1)
         self.enroll = QPushButton("录入   E")
         self.enroll.setObjectName("primary")
         self.compare = QPushButton("比对   C")
+        self.live = QPushButton("动作比对   L")
+        self.live.setShortcut("L")
+        self.live.setToolTip(
+            "先录入同一眼的模板。四步动作仅用于实验，不能证明真人在场。"
+        )
+        self.live.clicked.connect(lambda: self.start("l"))
         self.cancel = QPushButton("取消")
-        for btn in (self.enroll, self.compare, self.cancel):
+        for btn in (self.enroll, self.compare, self.live, self.cancel):
             actions.addWidget(btn)
         root.addLayout(actions)
         self.progress = bar()
@@ -290,7 +352,7 @@ class Window(QWidget):
             label(
                 "演示使用合成图像，不调用摄像头，关闭后清除演示模板。"
                 if demo
-                else "仅供实验   ·   不保存原始画面   ·   无活体检测   ·   不用于 Windows 登录",
+                else "仅供实验   ·   不保存原始画面   ·   动作挑战仅供实验   ·   不用于 Windows 登录",
                 "muted",
             )
         )
@@ -319,14 +381,15 @@ class Window(QWidget):
         self.tracking.setEnabled(idle)
         self.enroll.setEnabled(idle and self.ready)
         self.compare.setEnabled(idle and self.ready)
+        self.live.setEnabled(idle and self.ready)
         self.cancel.setEnabled(not idle)
 
-    def invalidate(self):
-        self.config[0] = (self.config[0][0] + 1, self.tracking.currentIndex())
+    def invalidate(self, action=None):
+        self.config[0] = (self.config[0][0] + 1, self.tracking.currentIndex(), action)
 
     def change(self, *_):
         self.invalidate()
-        self.frames = TOP if self.tracking.currentIndex() == 2 else FRAMES
+        self.frames = TOP if self.tracking.currentIndex() >= 2 else FRAMES
         self.progress.setMaximum(self.frames)
         self.ready = False
         self.show_metrics(None)
@@ -340,13 +403,38 @@ class Window(QWidget):
         self.invalidate()
         self.mode = mode
         self.eye = ("l", "r")[self.group.checkedId()]
-        if self.tracking.currentIndex() == 2:
-            self.eye = "ai-" + self.eye
+        if self.tracking.currentIndex() >= 2:
+            self.eye = (
+                "ai-" if self.tracking.currentIndex() == 2 else "fast-"
+            ) + self.eye
         self.progress.setValue(0)
         self.result.setText("准备采集…")
+        if mode == "l":
+            if self.demo and self.eye not in self.refs:
+                self.reset("请先录入此眼的演示模板")
+                return
+            if (
+                not self.demo
+                and not (
+                    Path(os.getenv("LOCALAPPDATA", ""))
+                    / "IrisCheck"
+                    / (self.eye + ".bin")
+                ).is_file()
+            ):
+                self.reset("请先在当前模式录入此眼模板")
+                return
+            self.invalidate("anchor")
+            self.deadline = time.monotonic() + 8
+            self.result.setText("动作准备   ·   正视镜头并露出眼周")
+            self.progress.setMaximum(4)
         self.controls()
 
     def reset(self, message):
+        self.stack.setCurrentIndex(0)
+        if self.mode == "l":
+            self.invalidate()
+        self.challenge = self.detector = self.anchor = self.deadline = None
+        self.progress.setMaximum(self.frames)
         self.mode = None
         self.count = 0
         self.samples.clear()
@@ -354,9 +442,61 @@ class Window(QWidget):
         self.result.setText(message)
         self.controls()
 
+    def advance(self, sample, gray, now):
+        if self.challenge is None:
+            if sample is None:
+                return
+            self.detector = Detector(gray, sample)
+            self.anchor = sample.code
+            self.challenge = Challenge(now)
+            self.deadline = None
+            self.invalidate("center")
+        else:
+            c = self.challenge
+            previous = c.target
+            c.update(self.detector.observe(gray), now)
+            self.progress.setValue(c.index)
+            if c.done:
+                self.deadline = now + 15
+                self.detector = None
+                self.stack.setCurrentIndex(0)
+                self.invalidate("verify")
+                self.progress.setMaximum(self.frames)
+                self.progress.setValue(0)
+                self.result.setText("动作完成，请继续正视镜头")
+                return
+            if previous != c.target:
+                self.invalidate(c.target)
+        c = self.challenge
+        self.stack.setCurrentIndex(1)
+        self.counter.setText(f"动作挑战      {c.index + 1}  /  4")
+        self.gesture.setText(
+            {"left": "←", "right": "→", "blink": "闭眼", "center": "回正"}[c.target]
+        )
+        self.instruction.setText(PROMPTS[c.target])
+        for i, item in enumerate(self.stepbars):
+            item.setValue(100 if i < c.index else 0)
+        self.result.setText(
+            f"{'模拟' if self.demo else '动作'}挑战   {c.index + 1} / 4    ·    {PROMPTS[c.target]}"
+        )
+        self.hint.setText(
+            "合成演示自动响应，无需操作"
+            if self.demo
+            else "保持头部稳定，按提示转动眼睛，随后回正"
+        )
+
     def finish(self):
         try:
             code, n = fuse(self.samples)
+            if self.mode == "l":
+                require(
+                    self.challenge.done and time.monotonic() < self.deadline,
+                    "本轮已过期",
+                )
+                require(
+                    distance(self.anchor, code) <= MAX_DRIFT,
+                    "动作前后纹理不一致，请重试",
+                )
             if self.demo:
                 if self.mode == "e":
                     self.refs[self.eye] = code
@@ -367,7 +507,12 @@ class Window(QWidget):
                     msg = f"汉明距离  {distance(self.refs[self.eye], code):.4f}"
             else:
                 msg = process(self.mode, self.eye, code)
-            self.reset(f"{msg}    ·    融合 {n} 帧")
+            prefix = (
+                ("模拟动作完成" if self.demo else "动作完成")
+                if self.mode == "l"
+                else "未测动作"
+            )
+            self.reset(f"{prefix}   ·   {msg}    ·    融合 {n} 帧")
             self.progress.setValue(self.frames)
         except FileExistsError:
             self.reset("该眼已有模板，已阻止覆盖")
@@ -379,6 +524,16 @@ class Window(QWidget):
             self.reset("模板操作失败，请检查 Windows 账户和文件权限")
 
     def tick(self):
+        now = time.monotonic()
+        if self.mode == "l":
+            try:
+                if self.deadline is not None:
+                    require(now < self.deadline, "采集超时，请重新开始")
+                else:
+                    self.challenge.check_time(now)
+            except ValueError as exc:
+                self.reset(str(exc))
+                return
         try:
             packet = self.out.get_nowait()
         except Empty:
@@ -391,7 +546,7 @@ class Window(QWidget):
             self.reset("未保存本轮数据")
             self.show_metrics(None)
             return
-        generation, view, sample, hint = packet
+        generation, view, sample, hint, gray = packet
         if generation != self.config[0][0]:
             return
         h, w = view.shape[:2]
@@ -406,6 +561,14 @@ class Window(QWidget):
         if not self.ready:
             self.ready = True
             self.controls()
+        if self.mode == "l" and gray is not None:
+            try:
+                self.advance(sample, gray, now)
+            except (ValueError, cv2.error) as exc:
+                self.reset(
+                    str(exc) if isinstance(exc, ValueError) else "跟踪异常，请重试"
+                )
+            return
         if self.mode:
             self.count += 1
             if sample is not None:
@@ -443,6 +606,7 @@ class Window(QWidget):
         self.stop.set()
         self.timer.stop()
         self.worker.join(timeout=1)
+        self.challenge = self.detector = self.anchor = None
         self.refs.clear()
         self.samples.clear()
         super().closeEvent(event)

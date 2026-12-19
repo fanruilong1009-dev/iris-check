@@ -7,17 +7,21 @@ description: 对经授权的单眼近照做本地虹膜质检、加密录入和�
 
 仅处理本人或明确授权的样本。默认执行 quality。仅在用户明确要求保存且指定眼别后执行 enroll。使用受信任的本地环境，避免向聊天、日志或云端传输照片、密钥和模板。先检查脚本依赖。路径相对本目录。
 
-## Windows 摄像头实验 v0.3
+## Windows 摄像头实验 v0.4
 
-演示时优先使用 windows/Demo.cmd，合成眼图完全在内存中处理。用户需要实拍时使用 windows/Camera.cmd，确认选对本人左右眼，优先自动定位，必要时改用手动居中。让本人按 E 录入、C 比对、Esc 取消。经典模式每轮 30 帧，最多融合 7 帧。选择“AI 分割 · 单眼居中”时每轮 7 帧，使用独立模板。质量分仅用于排序，禁止将其解读为身份可信度。操作与模板撤销见 [Windows 指南](windows/README.md)。
+演示时优先使用 windows/Demo.cmd，合成眼图完全在内存中处理。用户需要实拍时使用 windows/Camera.cmd，确认选对本人左右眼，优先自动定位，必要时改用手动居中。让本人按 E 录入、C 普通比对、L 动作比对、Esc 取消。经典模式每轮 30 帧，最多融合 7 帧。选择标准 AI 或 AI 快速时每轮 7 帧，使用独立模板。质量分仅用于排序，禁止将其解读为身份可信度。操作与模板撤销见 [Windows 指南](windows/README.md)。
 
 ## Windows 电脑解锁
 
 用户要求 Windows 登录时，先阅读 [Windows 指南](windows/README.md)。仅在目标 Windows 电脑本地运行 windows/Check-Hello.ps1，用户要配置时可加 -OpenSettings。直接双击 windows/Setup.cmd 也可检查并打开设置。此流程无需 Python 或图片。设备列表仅供排查，不能据此认定支持虹膜。明确区分 Windows Hello 人脸和厂商虹膜登录。由用户在系统界面完成凭据验证和录入，禁止索取 PIN、模拟输入密码或更改安全策略。
 
+## 动作挑战
+
+演示按 E 再按 L，合成画面自动响应。实拍要求本人按随机方向转眼或短暂闭眼，再回正。失败时重新开始，不得把普通比对结果当动作结果。分别报告动作状态和模板距离，不以任何结果授权解锁。详见 [挑战说明](docs/challenge.md)。
+
 ## AI 分割与评测
 
-使用 AI 时安装 requirements-camera.txt，图片命令追加 --engine ai。模型离线运行，缺失或校验失败时请明确提示，不能混用经典和 AI 模板。经授权的评测按 [实验说明](docs/evaluation.md) 执行。分割重叠率不能当作身份验证准确率。
+使用 AI 时安装 requirements-camera.txt，图片命令追加 --engine ai 或 --engine fast。模型离线运行，缺失或校验失败时请明确提示，不能混用经典和 AI 模板。经授权的评测按 [实验说明](docs/evaluation.md) 执行。分割重叠率不能当作身份验证准确率。
 
 ## 本地运行
 

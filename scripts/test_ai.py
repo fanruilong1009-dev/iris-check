@@ -27,7 +27,7 @@ class AITests(unittest.TestCase):
         self.csv.write_text("\n".join(self.lines))
 
     def test_protocol(self):
-        for engine in ("classic", "ai"):
+        for engine in ("classic", "ai", "fast"):
             stats = evaluate(self.csv, 0.25, engine)
             self.assertEqual(stats["genuine"]["scored"], 2)
             self.assertEqual(stats["impostor"]["scored"], 2)
