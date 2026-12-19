@@ -1,0 +1,47 @@
+---
+name: iris-check
+description: 对经授权的单眼近照做本地虹膜质检、加密录入和一对一距离比对。检查 Windows 10/11 生物识别设备并引导配置 Windows Hello 登录，禁止直接授权开锁。
+---
+
+# 虹膜比对
+
+仅处理本人或明确授权的样本。默认执行 quality。仅在用户明确要求保存且指定眼别后执行 enroll。使用受信任的本地环境，避免向聊天、日志或云端传输照片、密钥和模板。先检查脚本依赖。路径相对本目录。
+
+## Windows 电脑解锁
+ 
+普通高清摄像头采集实验请使用 windows/Camera.cmd，操作及存储说明见 windows/README.md 最后一节。
+
+用户要求 Windows 登录时，先阅读 [Windows 指南](windows/README.md)。仅在目标 Windows 电脑本地运行 windows/Check-Hello.ps1，用户要配置时可加 -OpenSettings。直接双击 windows/Setup.cmd 也可检查并打开设置。此流程无需 Python 或图片。设备列表仅供排查，不能据此认定支持虹膜。明确区分 Windows Hello 人脸和厂商虹膜登录。由用户在系统界面完成凭据验证和录入，禁止索取 PIN、模拟输入密码或更改安全策略。
+
+## 本地运行
+
+将 iris-check 整个目录放入支持 SKILL.md 的客户端技能目录，例如 ~/.agents/skills/。使用 Linux 或 macOS 和 Python 3.11 或 3.12。在本目录运行以下命令。用实际路径替换图片名。
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python scripts/test_iris.py
+python scripts/iris.py quality eye.png
+```
+
+使用清晰、正视、居中的单眼 PNG/JPEG，优先使用合规近红外设备。完整保留虹膜边缘，缩放至 800×600 以内后虹膜直径至少 160 像素。眼别按被拍者自身左右填写。失败时依据错误提示重新采集。质检通过仅表示可提取纹理。
+
+下面的示例仅用于一次性试验。使用同一终端，第二张图来自同一眼的另一次采集。示例结束后密钥丢失，模板无法再读取。
+```bash
+vault_dir="$(mktemp -d)"
+export IRIS_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+python scripts/iris.py enroll eye.png --eye left --vault "$vault_dir/left.bin"
+python scripts/iris.py compare fresh.png --eye left --vault "$vault_dir/left.bin"
+unset IRIS_KEY
+```
+
+持久使用时由本机密钥管理器为每个账户的每只眼生成独立随机 32 字节密钥，每次从同一条记录向子进程注入 64 位十六进制字符串 IRIS_KEY。将 --vault 指向该账户私有目录中的固定文件。禁止把密钥写入命令行参数或与模板同存。脚本仅保存 AES-256-GCM 加密的编码和掩码，眼别和版本参与认证。录入拒绝覆盖。撤销时销毁对应密钥并清理模板与备份。输入原图由调用方管理。
+
+## 解释与安全边界
+
+返回半径、有效列数、纹理对比度。compare 另返回掩码汉明距离，越小越相似，不能解释为身份概率。退出码 0 表示计算成功。任何结果均禁止开锁，包括距离为零，旧照片重放也可得到零。不得将脚本接入门锁、系统登录或密钥释放逻辑。
+
+算法假设瞳孔与虹膜近似同心圆，使用两侧纹理、双频相位编码和约 ±11° 旋转搜索。深色虹膜、斜视角、隐形眼镜、眼睑遮挡和不同设备可能导致定位错误。合成测试只验证程序流程。
+
+实际解锁优先调用平台生物认证接口和硬件保护的密钥。若必须限定虹膜，选择支持可信采集、活体检测、会话防重放和签名验证的虹膜设备及其 SDK。录入和更换模板前验证现有凭据，限制重试并保留恢复方式。用目标设备跨日期采集授权样本，在独立人员测试集上评估误接受率、误拒绝率、无法录入率及照片和屏幕攻击，再决定是否上线。
