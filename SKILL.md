@@ -7,9 +7,11 @@ description: 对经授权的单眼近照做本地虹膜质检、加密录入和�
 
 仅处理本人或明确授权的样本。默认执行 quality。仅在用户明确要求保存且指定眼别后执行 enroll。使用受信任的本地环境，避免向聊天、日志或云端传输照片、密钥和模板。先检查脚本依赖。路径相对本目录。
 
+## Windows 摄像头实验 v0.2
+
+演示时优先使用 windows/Demo.cmd，合成眼图完全在内存中处理。用户需要实拍时使用 windows/Camera.cmd，确认选对本人左右眼，优先自动定位，必要时改用手动居中。让本人按 E 录入、C 比对、Esc 取消。每轮 30 帧，最多融合 7 帧。质量分仅用于排序，禁止将其解读为身份可信度。操作与模板撤销见 [Windows 指南](windows/README.md)。
+
 ## Windows 电脑解锁
- 
-普通高清摄像头采集实验请使用 windows/Camera.cmd，操作及存储说明见 windows/README.md 最后一节。
 
 用户要求 Windows 登录时，先阅读 [Windows 指南](windows/README.md)。仅在目标 Windows 电脑本地运行 windows/Check-Hello.ps1，用户要配置时可加 -OpenSettings。直接双击 windows/Setup.cmd 也可检查并打开设置。此流程无需 Python 或图片。设备列表仅供排查，不能据此认定支持虹膜。明确区分 Windows Hello 人脸和厂商虹膜登录。由用户在系统界面完成凭据验证和录入，禁止索取 PIN、模拟输入密码或更改安全策略。
 

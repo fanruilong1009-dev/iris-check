@@ -1,92 +1,419 @@
-from io import BytesIO
+"""Windows camera desktop and an isolated synthetic demo."""
+
+import argparse
 import os
+import sys
+import time
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Event, Thread
+
+import cv2
 import numpy as np
-from PIL import Image
-from iris import extract, distance
+from iris import distance
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QFont, QImage, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+from scan import FRAMES, analyze, fuse
 
-
-def candidate(rgb):
-    buf = BytesIO()
-    Image.fromarray(rgb).save(buf, format="PNG")
-    code, info = extract(buf)
-    return info["usable_columns"] * min(info["detail"], 18), code
+STYLE = """
+QWidget {background:#0b111b;color:#e7eef9;font-size:14px}
+QFrame#panel {background:#121d2c;border:1px solid #223149;border-radius:15px}
+QLabel {background:transparent}
+QLabel#muted {color:#9bafc6;font-size:13px}
+QLabel#accent {color:#66e2c1;font-weight:600}
+QLabel#title {font-size:24px;font-weight:700}
+QLabel#score {font-size:37px;color:#66e2c1;font-weight:700}
+QLabel#feed {background:#070c14;border-radius:8px;color:#93abc7}
+QPushButton,QComboBox {background:#1c2b40;border:1px solid #2d4059;
+    border-radius:8px;padding:9px 14px;font-weight:600}
+QPushButton:hover {background:#293f57}
+QPushButton:checked {color:#83f3d7;border:1px solid #4bcbae;background:#163937}
+QPushButton#primary {background:#69e3c0;color:#082921}
+QPushButton#primary:hover {background:#99f6db}
+QPushButton:disabled,QPushButton#primary:disabled,QComboBox:disabled {color:#8193ad;background:#1a2536}
+QProgressBar {border:0;background:#29384d;border-radius:3px}
+QProgressBar::chunk {background:#61dbbb;border-radius:3px}
+"""
 
 
 def process(mode, eye, code):
     import win32crypt as dp
+    from pywintypes import error as DPError
+
+    try:
+        return store_template(dp, mode, eye, code)
+    except DPError as exc:
+        raise OSError("Windows DPAPI 操作失败") from exc
+
+
+def store_template(dp, mode, eye, code):
+
     folder = Path(os.environ["LOCALAPPDATA"]) / "IrisCheck"
     folder.mkdir(exist_ok=True)
     path = folder / (eye + ".bin")
     entropy = ("iris-camera-v1-" + eye).encode()
     if mode == "e":
-        sealed = dp.CryptProtectData(np.packbits(code).tobytes(), "IrisCheck", entropy, None, None, 1)
+        sealed = dp.CryptProtectData(
+            np.packbits(code).tobytes(), "IrisCheck", entropy, None, None, 1
+        )
         with path.open("xb") as f:
             f.write(sealed)
-        return "Saved"
+        return "模板已加密保存"
     _, data = dp.CryptUnprotectData(path.read_bytes(), entropy, None, None, 1)
     ref = np.unpackbits(np.frombuffer(data, np.uint8)).astype(bool).reshape(code.shape)
-    return "Distance %.4f" % distance(ref, code)
+    return f"汉明距离  {distance(ref, code):.4f}"
 
 
-def main():
-    import cv2
-    eye = input("本人左眼输入 L，右眼输入 R，回车确认 ").strip().lower()
-    if eye not in ("l", "r"):
-        return
-    cap = cv2.VideoCapture(0)
-    title = "IrisCheck"
+def preview(frame, sample, auto):
+    h, w = frame.shape[:2]
+    scale = min(960 / w, 540 / h)
+    view = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    if sample:
+        center = round(sample.x * scale), round(sample.y * scale)
+        for r in (sample.radius, sample.pupil):
+            cv2.circle(view, center, round(r * scale), (195, 235, 106), 2, cv2.LINE_AA)
+    elif not auto:
+        cv2.circle(
+            view,
+            (view.shape[1] // 2, view.shape[0] // 2),
+            round(80 * scale),
+            (88, 201, 255),
+            2,
+        )
+    return cv2.flip(view, 1)
+
+
+def stream(demo, index, stop, config, out):
+    cap = None
     try:
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH,1920)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT,1080)
-        mode, status = "", "Ready"
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                print("无法读取摄像头，请检查权限和占用情况")
-                break
-            h,w = frame.shape[:2]
-            size = min(400,h,w)
-            x,y = (w-size)//2,(h-size)//2
-            roi = frame[y:y+size,x:x+size]
-            if mode:
-                try:
-                    score, code = candidate(roi[:,:,::-1])
-                    if best is None or score > best[0]:
-                        best = score, code
-                except ValueError as exc:
-                    reason = str(exc)
-                remaining -= 1
-                status = "Scanning %d" % remaining
-                if remaining == 0:
-                    if best is None:
-                        status = "Retry"
-                        print(reason)
-                    else:
-                        try:
-                            status = process(mode,eye,best[1])
-                        except FileExistsError:
-                            status = "Already enrolled"
-                        except FileNotFoundError:
-                            status = "Enroll first"
-                        except Exception:
-                            status = "Cannot compare or save"
-                    print(status)
-                    mode, best = "", None
-            preview = cv2.resize(cv2.flip(roi,1),(520,520))
-            cv2.circle(preview,(260,260),round(80*520/size),(0,220,255),1)
-            for line, pos in [(status,32),("E enroll   C compare   Esc quit",500)]:
-                cv2.putText(preview,line,(10,pos),cv2.FONT_HERSHEY_SIMPLEX,.78,(0,255,0),2)
-            cv2.imshow(title,preview)
-            key = cv2.waitKey(15)
-            if key == 27 or cv2.getWindowProperty(title,cv2.WND_PROP_VISIBLE)<1:
-                break
-            if not mode and key in (101,99,69,67):
-                mode, remaining, best = chr(key).lower(), 10, None
+        if demo:
+            from demo import eye, motion
+
+            base = eye()
+        else:
+            cap = cv2.VideoCapture(index)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+        i = 0
+        while not stop.is_set():
+            if out.full():
+                stop.wait(0.008)
+                continue
+            started = time.monotonic()
+            generation, auto = config[0]
+            if demo:
+                frame = motion(base, i)
+            else:
+                ok, frame = cap.read()
+                if not ok:
+                    out.put("无法读取画面，请检查摄像头权限和占用情况")
+                    return
+            try:
+                sample = analyze(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), auto)
+                hint = "已定位虹膜边界，请保持稳定"
+            except ValueError as exc:
+                sample = None
+                hint = str(exc)
+            out.put((generation, preview(frame, sample, auto), sample, hint))
+            i += 1
+            stop.wait(max(0, 0.08 - (time.monotonic() - started)))
+    except (cv2.error, OSError, RuntimeError, ImportError, ValueError) as exc:
+        out.put("采集异常，请重启程序 · " + type(exc).__name__)
     finally:
-        cap.release()
-        cv2.destroyAllWindows()
+        if cap is not None:
+            cap.release()
+
+
+def label(text, style=""):
+    item = QLabel(text)
+    item.setObjectName(style)
+    return item
+
+
+def bar():
+    item = QProgressBar()
+    item.setTextVisible(False)
+    item.setFixedHeight(6)
+    item.setValue(0)
+    return item
+
+
+def panel():
+    box = QFrame()
+    box.setObjectName("panel")
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(18, 18, 18, 18)
+    layout.setSpacing(12)
+    return box, layout
+
+
+class Window(QWidget):
+    def __init__(self, demo=False, index=0):
+        super().__init__()
+        self.demo = demo
+        self.refs = {}
+        self.mode = None
+        self.ready = False
+        self.samples = []
+        self.count = 0
+        self.stop = Event()
+        self.out = Queue(1)
+        self.config = [(0, True)]
+        self.setWindowTitle("Iris Check  •  v0.2")
+        self.setStyleSheet(STYLE)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 18, 24, 18)
+        root.setSpacing(16)
+        top = QHBoxLayout()
+        top.addWidget(label("Iris Check", "title"))
+        top.addWidget(label("   /   虹膜采集实验室     v0.2", "muted"))
+        top.addStretch()
+        top.addWidget(
+            label(
+                "●   合成演示   ·   仅内存"
+                if demo
+                else "●   本机摄像头   ·   本地处理",
+                "accent",
+            )
+        )
+        root.addLayout(top)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        root.addLayout(body)
+        left, col = panel()
+        body.addWidget(left)
+        header = QHBoxLayout()
+        header.addWidget(label("镜像预览"))
+        header.addStretch()
+        self.tracking = QComboBox()
+        self.tracking.addItems(["自动定位", "手动居中"])
+        header.addWidget(self.tracking)
+        col.addLayout(header)
+        self.feed = label("正在准备画面…", "feed")
+        self.feed.setFixedSize(608, 342)
+        self.feed.setAlignment(Qt.AlignCenter)
+        col.addWidget(self.feed)
+        self.hint = label("请将一只眼睛靠近镜头", "accent")
+        col.addWidget(self.hint)
+        right, metrics = panel()
+        body.addWidget(right)
+        right.setFixedWidth(290)
+        metrics.addWidget(label("画面质量  /  100"))
+        self.score = label("—", "score")
+        metrics.addWidget(self.score)
+        self.gauges = []
+        for text in ("纹理清晰度", "有效区域", "曝光适宜度"):
+            row = QHBoxLayout()
+            row.addWidget(label(text, "muted"))
+            row.addStretch()
+            val = label("—")
+            row.addWidget(val)
+            metrics.addLayout(row)
+            gauge = bar()
+            metrics.addWidget(gauge)
+            self.gauges.append((val, gauge))
+        metrics.addStretch()
+        self.diameter = label("虹膜直径   —", "muted")
+        metrics.addWidget(self.diameter)
+        metrics.addWidget(label("质量分仅用于选帧，不能验证身份。", "muted"))
+        metrics.addSpacing(4)
+        eyes = QHBoxLayout()
+        self.group = QButtonGroup(self)
+        for i, name in enumerate(["本人左眼", "本人右眼"]):
+            btn = QPushButton(name)
+            btn.setCheckable(True)
+            self.group.addButton(btn, i)
+            btn.setChecked(i == 0)
+            eyes.addWidget(btn)
+        metrics.addLayout(eyes)
+        actions = QHBoxLayout()
+        self.result = label("请先录入，再用同一只眼比对")
+        actions.addWidget(self.result, 1)
+        self.enroll = QPushButton("录入   E")
+        self.enroll.setObjectName("primary")
+        self.compare = QPushButton("比对   C")
+        self.cancel = QPushButton("取消")
+        for btn in (self.enroll, self.compare, self.cancel):
+            actions.addWidget(btn)
+        root.addLayout(actions)
+        self.progress = bar()
+        self.progress.setMaximum(FRAMES)
+        root.addWidget(self.progress)
+        root.addWidget(
+            label(
+                "演示使用合成图像，不调用摄像头，关闭后清除演示模板。"
+                if demo
+                else "仅供实验   ·   不保存原始画面   ·   无活体检测   ·   不用于 Windows 登录",
+                "muted",
+            )
+        )
+        self.enroll.setShortcut("E")
+        self.compare.setShortcut("C")
+        self.enroll.clicked.connect(lambda: self.start("e"))
+        self.compare.clicked.connect(lambda: self.start("c"))
+        self.cancel.clicked.connect(lambda: self.reset("已取消采集"))
+        self.tracking.currentIndexChanged.connect(self.change)
+        self.group.idClicked.connect(self.change)
+        self.controls()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(25)
+        self.worker = Thread(
+            target=stream,
+            args=(demo, index, self.stop, self.config, self.out),
+            daemon=True,
+        )
+        self.worker.start()
+
+    def controls(self):
+        idle = self.mode is None
+        for btn in self.group.buttons():
+            btn.setEnabled(idle)
+        self.tracking.setEnabled(idle)
+        self.enroll.setEnabled(idle and self.ready)
+        self.compare.setEnabled(idle and self.ready)
+        self.cancel.setEnabled(not idle)
+
+    def invalidate(self):
+        self.config[0] = (self.config[0][0] + 1, self.tracking.currentIndex() == 0)
+
+    def change(self, *_):
+        self.invalidate()
+        self.reset("已切换，请确认眼别和取景位置")
+
+    def start(self, mode):
+        if self.mode or not self.ready:
+            return
+        self.invalidate()
+        self.mode = mode
+        self.eye = ("l", "r")[self.group.checkedId()]
+        self.progress.setValue(0)
+        self.result.setText("准备采集…")
+        self.controls()
+
+    def reset(self, message):
+        self.mode = None
+        self.count = 0
+        self.samples.clear()
+        self.progress.setValue(0)
+        self.result.setText(message)
+        self.controls()
+
+    def finish(self):
+        try:
+            code, n = fuse(self.samples)
+            if self.demo:
+                if self.mode == "e":
+                    self.refs[self.eye] = code
+                    msg = "演示模板已存入内存"
+                else:
+                    if self.eye not in self.refs:
+                        raise FileNotFoundError
+                    msg = f"汉明距离  {distance(self.refs[self.eye], code):.4f}"
+            else:
+                msg = process(self.mode, self.eye, code)
+            self.reset(f"{msg}    ·    融合 {n} 帧")
+            self.progress.setValue(FRAMES)
+        except FileExistsError:
+            self.reset("该眼已有模板，已阻止覆盖")
+        except FileNotFoundError:
+            self.reset("请先录入此眼的模板")
+        except ValueError as exc:
+            self.reset(str(exc))
+        except (OSError, ImportError, KeyError):
+            self.reset("模板操作失败，请检查 Windows 账户和文件权限")
+
+    def tick(self):
+        try:
+            packet = self.out.get_nowait()
+        except Empty:
+            return
+        if isinstance(packet, str):
+            self.timer.stop()
+            self.ready = False
+            self.feed.setText(packet)
+            self.hint.setText("采集已停止")
+            self.reset("未保存本轮数据")
+            self.show_metrics(None)
+            return
+        generation, view, sample, hint = packet
+        if generation != self.config[0][0]:
+            return
+        h, w = view.shape[:2]
+        image = QImage(view.data, w, h, view.strides[0], QImage.Format_BGR888)
+        self.feed.setPixmap(
+            QPixmap.fromImage(image).scaled(
+                self.feed.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+        )
+        self.hint.setText(hint)
+        self.show_metrics(sample)
+        if not self.ready:
+            self.ready = True
+            self.controls()
+        if self.mode:
+            self.count += 1
+            if sample is not None:
+                self.samples.append(sample)
+            self.progress.setValue(self.count)
+            self.result.setText(
+                f"采集中   {self.count} / {FRAMES}     ·     通过质检 {len(self.samples)} 帧"
+            )
+            if self.count == FRAMES:
+                self.finish()
+
+    def show_metrics(self, sample):
+        self.score.setText(str(sample.score) if sample else "—")
+        self.diameter.setText(
+            f"虹膜直径   {sample.radius * 2} px" if sample else "虹膜直径   —"
+        )
+        for (val, gauge), field in zip(
+            self.gauges, ("texture", "coverage", "exposure")
+        ):
+            value = getattr(sample, field, 0)
+            val.setText(str(value) if sample else "—")
+            gauge.setValue(value)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            if self.mode:
+                self.reset("已取消采集")
+            else:
+                self.close()
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        self.stop.set()
+        self.timer.stop()
+        self.worker.join(timeout=1)
+        self.refs.clear()
+        self.samples.clear()
+        super().closeEvent(event)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--index", type=int, default=0)
+    args = parser.parse_args()
+    if not args.demo and sys.platform != "win32":
+        parser.error("摄像头模板需要 Windows DPAPI，其他平台请用 --demo")
+    app = QApplication(sys.argv[:1])
+    if sys.platform == "win32":
+        app.setFont(QFont("Microsoft YaHei UI"))
+    window = Window(args.demo, args.index)
+    window.show()
+    sys.exit(app.exec())

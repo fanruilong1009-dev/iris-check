@@ -1,0 +1,4 @@
+-r requirements.txt
+opencv-python-headless>=4.10,<6
+PySide6-Essentials>=6.7,<7
+pywin32>=306; sys_platform == "win32"

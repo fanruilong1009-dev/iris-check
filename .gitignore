@@ -7,3 +7,6 @@ __pycache__/
 *.png
 .env*
 *.key
+.venv-camera/
+.ruff_cache/
+!docs/demo.png
