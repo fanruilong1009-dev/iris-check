@@ -225,14 +225,14 @@ class Window(QWidget):
         self.anchor = None
         self.deadline = None
         self.frames = FRAMES
-        self.setWindowTitle("Iris Check  •  v0.4")
+        self.setWindowTitle("Iris Check  •  v0.5")
         self.setStyleSheet(STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(16)
         top = QHBoxLayout()
         top.addWidget(label("Iris Check", "title"))
-        top.addWidget(label("   /   虹膜采集实验室     v0.4", "muted"))
+        top.addWidget(label("   /   虹膜采集实验室     v0.5", "muted"))
         top.addStretch()
         top.addWidget(
             label(

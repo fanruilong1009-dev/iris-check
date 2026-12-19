@@ -12,3 +12,4 @@ __pycache__/
 !docs/demo.png
 *.csv
 !docs/action.png
+!docs/home.png
