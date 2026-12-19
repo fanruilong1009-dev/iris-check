@@ -1,13 +1,16 @@
 """Local account-scoped settings, profile slots and opt-in history."""
 
 import json
+import math
 import os
 import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
+from cryptography.exceptions import InvalidTag
 from iris import distance, require
 
 DEFAULT = "default"
@@ -25,6 +28,28 @@ SLOTS = {
 DEFAULTS = {"camera": 0, "engine": 0, "eye": 0, "metrics": 1, "history": 0}
 LIMITS = {"camera": 15, "engine": 3, "eye": 1, "metrics": 1, "history": 1}
 HISTORY_LIMIT = 100
+CODE_SHAPE = (193, 512)
+MAX_BLOB = 65536
+MAX_FAILURES = 5
+COOLDOWN = 60
+# Retry accounting only. No identity decision is made at this value.
+RETRY_DISTANCE = 0.32
+
+
+def validate_code(code):
+    require(
+        isinstance(code, np.ndarray)
+        and code.shape == CODE_SHAPE
+        and code.dtype == np.bool_
+        and code[0].sum() >= 150,
+        "模板尺寸或可见区域无效",
+    )
+
+
+def binding(uid, slot):
+    require(slot in SLOTS, "模板无效")
+    prefix = "iris-camera-v1-" if uid == DEFAULT else f"iris-camera-v2-{uid}-"
+    return (prefix + slot).encode()
 
 
 def protect(data, entropy, decrypt=False):
@@ -57,6 +82,9 @@ class Vault:
         CREATE TABLE IF NOT EXISTS history(
             seq INTEGER PRIMARY KEY, profile TEXT REFERENCES profiles(id) ON DELETE CASCADE,
             sealed BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS retries(
+            profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+            failures INTEGER NOT NULL, until REAL NOT NULL);
         CREATE INDEX IF NOT EXISTS recent ON history(profile,seq);
         """)
 
@@ -138,17 +166,94 @@ class Vault:
                     "DELETE FROM templates WHERE profile=? AND slot=?", (uid, slot)
                 )
 
+    def read_template(self, uid, slot):
+        entropy = binding(uid, slot)
+        if uid == DEFAULT:
+            with self.legacy(slot).open("rb") as f:
+                sealed = f.read(MAX_BLOB + 1)
+        else:
+            row = self.db.execute(
+                "SELECT substr(sealed,1,?) FROM templates WHERE profile=? AND slot=?",
+                (MAX_BLOB + 1, uid, slot),
+            ).fetchone()
+            if row is None:
+                raise FileNotFoundError
+            sealed = row[0]
+        require(
+            isinstance(sealed, bytes) and 0 < len(sealed) <= MAX_BLOB,
+            "加密模板大小或类型异常",
+        )
+        try:
+            raw = protect(sealed, entropy, True)
+        except (InvalidTag, OSError, ValueError) as exc:
+            raise ValueError("模板校验失败，请检查当前账户或备份") from exc
+        require(len(raw) * 8 == math.prod(CODE_SHAPE), "模板长度异常")
+        code = (
+            np.unpackbits(np.frombuffer(raw, np.uint8)).astype(bool).reshape(CODE_SHAPE)
+        )
+        validate_code(code)
+        return code
+
+    def audit(self, uid):
+        status = {}
+        for slot in self.slots(uid):
+            try:
+                self.read_template(uid, slot)
+                status[slot] = "校验通过"
+            except (OSError, ValueError, ImportError):
+                status[slot] = "异常或不可读"
+        return status
+
+    def throttle(self, uid):
+        row = self.db.execute(
+            "SELECT failures,until FROM retries WHERE profile=?", (uid,)
+        ).fetchone()
+        if row is None:
+            return 0, 0
+        count, until = row
+        require(
+            type(count) is int
+            and 1 <= count <= MAX_FAILURES
+            and isinstance(until, (float, int))
+            and math.isfinite(until)
+            and (until > 0 if count == MAX_FAILURES else until == 0),
+            "重试状态异常",
+        )
+        if until:
+            left = math.ceil(until - time.time())
+            return (count, left) if left > 0 else (0, 0)
+        return count, 0
+
+    def check_retry(self, uid):
+        count, left = self.throttle(uid)
+        require(not left, f"此档案暂停比对，请在 {left} 秒后重试")
+        return count
+
+    def attempt(self, uid, failed):
+        # Recheck while holding the write lock before disclosing a distance.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            count = self.check_retry(uid)
+            if not failed:
+                self.db.execute("DELETE FROM retries WHERE profile=?", (uid,))
+                return ""
+            count += 1
+            until = time.time() + COOLDOWN if count == MAX_FAILURES else 0
+            self.db.execute(
+                "INSERT OR REPLACE INTO retries VALUES (?,?,?)", (uid, count, until)
+            )
+            if until:
+                return f" · 暂停比对 {COOLDOWN} 秒"
+            return f" · 失败 {count}/{MAX_FAILURES}"
+
     def apply(self, uid, mode, slot, code):
         require(
             uid in self.profiles() and slot in SLOTS and mode in ("e", "c", "l"),
             "用户或模板无效",
         )
-        entropy = (
-            ("iris-camera-v1-" if uid == DEFAULT else "iris-camera-v2-" + uid + "-")
-            + slot
-        ).encode()
+        validate_code(code)
         if mode == "e":
-            sealed = protect(np.packbits(code).tobytes(), entropy)
+            sealed = protect(np.packbits(code).tobytes(), binding(uid, slot))
             if uid == DEFAULT:
                 with self.legacy(slot).open("xb") as f:
                     f.write(sealed)
@@ -161,25 +266,17 @@ class Vault:
                     if not cur.rowcount:
                         raise FileExistsError
             return "模板已加密保存"
-        if uid == DEFAULT:
-            sealed = self.legacy(slot).read_bytes()
-        else:
-            row = self.db.execute(
-                "SELECT sealed FROM templates WHERE profile=? AND slot=?", (uid, slot)
-            ).fetchone()
-            if row is None:
-                raise FileNotFoundError
-            sealed = row[0]
-        raw = protect(sealed, entropy, True)
-        require(len(raw) * 8 == code.size, "模板格式不正确")
-        ref = (
-            np.unpackbits(np.frombuffer(raw, np.uint8)).astype(bool).reshape(code.shape)
-        )
-        score = distance(ref, code)
-        msg = f"汉明距离  {score:.4f}"
+        self.check_retry(uid)
+        ref = self.read_template(uid, slot)
         try:
-            if self.settings()["history"]:
-                self.record(uid, mode, slot, score)
+            score = distance(ref, code)
+        except ValueError as exc:
+            raise ValueError(str(exc) + self.attempt(uid, True)) from exc
+        high = score > RETRY_DISTANCE
+        suffix = self.attempt(uid, high)
+        msg = f"汉明距离  {score:.4f}" + (" · 距离偏高" if high else "") + suffix
+        try:
+            self.record(uid, mode, slot, score)
         except (OSError, sqlite3.Error, ImportError):
             msg += "（历史未保存）"
         return msg
@@ -191,8 +288,11 @@ class Vault:
             slot,
             round(score, 4),
         ]
-        sealed = protect(json.dumps(fields).encode(), ("history-" + uid).encode())
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self.settings()["history"]:
+                return
+            sealed = protect(json.dumps(fields).encode(), ("history-" + uid).encode())
             self.db.execute(
                 "INSERT INTO history(profile,sealed) VALUES (?,?)", (uid, sealed)
             )
@@ -215,3 +315,14 @@ class Vault:
     def clear_history(self, uid):
         with self.db:
             self.db.execute("DELETE FROM history WHERE profile=?", (uid,))
+
+    def history_counts(self, uid):
+        total, selected = self.db.execute(
+            "SELECT count(*),count(CASE WHEN profile=? THEN 1 END) FROM history", (uid,)
+        ).fetchone()
+        return selected, total
+
+    def disable_and_clear_history(self):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES ('history',0)")
+            self.db.execute("DELETE FROM history")

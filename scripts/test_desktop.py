@@ -6,7 +6,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from desktop import Home, QApplication, QIcon
+from demo import eye
+from desktop import Home, QApplication, QIcon, Window
 from PySide6.QtWidgets import QMessageBox
 from vault import DEFAULT, Vault
 
@@ -46,12 +47,31 @@ def test():
         home.engine.setCurrentIndex(3)
         home.history.setChecked(True)
         home.save()
+        home.tabs.setCurrentIndex(4)
+        assert home.purge_button.isEnabled()
+        with patch("desktop.QMessageBox.question", return_value=QMessageBox.No):
+            home.purge_button.click()
+            assert home.vault.settings()["history"]
+        with patch("desktop.QMessageBox.question", return_value=QMessageBox.Yes):
+            home.purge_button.click()
+            assert not home.history.isChecked() and not home.purge_button.isEnabled()
         home.tabs.setCurrentIndex(0)
         home.demo_button.click()
         w = home.window
         until(lambda: w.ready)
         assert w.tracking.currentIndex() == 3 and "FPS" in w.telemetry.text()
+        w.bench.click()
+        until(lambda: w.mode is None)
+        report = w.result.text()
+        print(report)
+        assert "合成演示" in report and "/30" in report and "P95" in report
+        assert w.copy_result.isVisible() and not w.refs and not w.samples
+        assert not w.benchmark_rows and home.vault.throttle(uid) == (0, 0)
+        app.processEvents()
+        if os.getenv("BENCH_SCREENSHOT"):
+            assert w.grab().save(os.environ["BENCH_SCREENSHOT"])
         w.enroll.click()
+        assert not w.copy_result.isVisible()
         until(lambda: w.mode is None)
         assert "fast-l" in w.refs, w.result.text()
         w.live.click()
@@ -68,6 +88,38 @@ def test():
         with patch("desktop.QMessageBox.question", return_value=QMessageBox.Yes):
             home.delete_user()
             assert home.uid == DEFAULT and len(home.vault.profiles()) == 1
+        # Simulate the device branch with no device, files, or DPAPI calls.
+        with (
+            patch("camera.stream"),
+            patch.object(home.vault, "slots", return_value={"l"}),
+        ):
+            w = Window(vault=home.vault, settings={"metrics": 0, "engine": 0, "eye": 0})
+            w.timer.stop()
+            w.ready = True
+            w.start("b")
+            frame = eye()
+            for _ in range(30):
+                w.out.put_nowait(
+                    (w.config[0][0], frame, None, "", None, 10, (1920, 1080))
+                )
+                w.tick()
+            assert "摄像头" in w.result.text() and "1920×1080" in w.result.text()
+            assert "质检 0/30" in w.result.text() and not w.samples
+            w.start("c")
+            w.cancel.click()
+            assert home.vault.throttle(DEFAULT) == (0, 0)
+            w.start("l")
+            w.deadline = 0
+            w.tick()
+            assert home.vault.throttle(DEFAULT) == (1, 0)
+            for _ in range(4):
+                w.start("c")
+                w.finish()
+            w.start("l")
+            assert w.mode is None and "暂停比对" in w.result.text()
+            home.tabs.setCurrentIndex(4)
+            assert "暂停比对" in home.retry_status.text()
+            w.close()
         home.close()
         print(
             "PASS desktop, fast AI, simulated motion, return, camera unused",

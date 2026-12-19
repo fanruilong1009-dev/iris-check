@@ -7,10 +7,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import vault
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from demo import eye
 from scan import analyze
-from vault import DEFAULT, DEFAULTS, HISTORY_LIMIT, Vault
+from vault import DEFAULT, DEFAULTS, HISTORY_LIMIT, MAX_BLOB, Vault, binding
 
 
 class ProfileTests(unittest.TestCase):
@@ -84,6 +85,89 @@ class ProfileTests(unittest.TestCase):
         v.clear_history(a)
         self.assertFalse(v.history(a))
         self.assertTrue(v.slots(a))
+
+    def test_retry_persistence_and_expiry(self):
+        v = self.vault
+        uid = v.save_profile("A")
+        for slot in ("l", "fast-r"):
+            v.apply(uid, "e", slot, self.code)
+        other = Vault(self.root)
+        self.addCleanup(other.db.close)
+        with patch("vault.time.time", return_value=1000) as clock:
+            with patch("vault.distance", return_value=0.3201):
+                for i in range(5):
+                    msg = v.apply(uid, "c", "l", self.code)
+                    self.assertIn("偏高", msg)
+                    self.assertEqual(other.throttle(uid)[0], i + 1)
+            self.assertIn("暂停", msg)
+            self.assertEqual(other.throttle(uid), (5, 60))
+            self.assertEqual(v.throttle(DEFAULT), (0, 0))
+            self.assertFalse(v.history(uid))
+            clock.return_value = 1059.9
+            with self.assertRaisesRegex(ValueError, "1 秒"):
+                other.apply(uid, "l", "fast-r", self.code)
+            with self.assertRaisesRegex(ValueError, "1 秒"):
+                v.attempt(uid, False)
+            clock.return_value = 1060
+            self.assertEqual(other.throttle(uid), (0, 0))
+            self.assertIn("1/5", v.attempt(uid, True))
+            with patch("vault.distance", return_value=0.32):
+                other.apply(uid, "c", "l", self.code)
+            self.assertEqual(v.throttle(uid), (0, 0))
+            v.attempt(uid, True)
+            v.remove_profile(uid)
+            self.assertEqual(other.throttle(uid), (0, 0))
+
+    def test_integrity(self):
+        v = self.vault
+        uid = v.save_profile("A")
+        v.apply(uid, "e", "l", self.code)
+        v.apply(DEFAULT, "e", "r", self.code)
+        self.assertEqual(v.audit(uid), {"l": "校验通过"})
+        self.assertEqual(v.audit(DEFAULT), {"r": "校验通过"})
+        invalid = self.code.copy()
+        invalid[0] = False
+        with self.assertRaises(ValueError):
+            v.apply(uid, "e", "r", invalid)
+        self.assertEqual(v.slots(uid), {"l"})
+        legacy = v.legacy("r")
+        original = legacy.read_bytes()
+        for blob in (original[:10], b"x" * (MAX_BLOB + 1)):
+            legacy.write_bytes(blob)
+            self.assertEqual(v.audit(DEFAULT)["r"], "异常或不可读")
+            with self.assertRaises(ValueError):
+                v.apply(DEFAULT, "c", "r", self.code)
+            self.assertEqual(legacy.read_bytes(), blob)
+        for blob in (
+            original,
+            vault.protect(b"short", binding(uid, "l")),
+            vault.protect(bytes(self.code.size // 8), binding(uid, "l")),
+        ):
+            with v.db:
+                v.db.execute(
+                    "UPDATE templates SET sealed=? WHERE profile=?", (blob, uid)
+                )
+            with self.assertRaises(ValueError):
+                v.apply(uid, "l", "l", self.code)
+            self.assertEqual(v.audit(uid)["l"], "异常或不可读")
+        self.assertEqual(v.throttle(uid), (0, 0))
+
+    def test_privacy(self):
+        v = self.vault
+        uid = v.save_profile("A")
+        v.configure({"history": 1})
+        for profile in (uid, DEFAULT):
+            v.apply(profile, "e", "l", self.code)
+            v.apply(profile, "c", "l", self.code)
+            v.attempt(profile, True)
+        self.assertEqual(v.history_counts(uid), (1, 2))
+        v.disable_and_clear_history()
+        self.assertEqual(v.settings()["history"], 0)
+        v.record(uid, "c", "l", 0.1)
+        self.assertEqual(v.history_counts(DEFAULT), (0, 0))
+        for profile in (uid, DEFAULT):
+            self.assertEqual(v.audit(profile)["l"], "校验通过")
+            self.assertEqual(v.throttle(profile), (1, 0))
 
     def test_settings(self):
         v = self.vault

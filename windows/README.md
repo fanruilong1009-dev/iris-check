@@ -18,9 +18,9 @@
 
 [微软 Windows 登录选项说明](https://support.microsoft.com/windows/8bcd19ff-6404-1c40-6a99-e6fade27145e)
 
-## v0.6 档案管理
+## v0.7 档案管理与设备评测
 
-使用便携版首页或运行 `python scripts/desktop.py` 进入管理界面。[本地档案指南](../docs/profiles.md) 说明旧版兼容、数据保留与清除。Camera.cmd 使用默认档案。下文的文件名仅适用于默认档案。
+使用便携版首页或运行 `python scripts/desktop.py` 进入管理界面。[本地档案指南](../docs/profiles.md) 说明旧版兼容、数据保留与清除。在采集窗口按 B 可先测 30 帧的处理速度和质检结果，无需录入。Camera.cmd 使用默认档案。下文的文件名仅适用于默认档案。
 
 ## 普通高清摄像头实验
 

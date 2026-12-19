@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from camera import STYLE, Window, label, panel
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from vault import DEFAULT, DEFAULTS, ENGINES, SLOTS, Vault
+from vault import DEFAULT, DEFAULTS, ENGINES, MAX_FAILURES, SLOTS, Vault
 
 THEME = (
     STYLE
@@ -82,7 +82,7 @@ class Home(QWidget):
             Vault.local() if sys.platform == "win32" else Vault(None)
         )
         self.window = None
-        self.setWindowTitle("Iris Check  •  v0.6")
+        self.setWindowTitle("Iris Check  •  v0.7")
         self.setMinimumWidth(780)
         self.setStyleSheet(THEME)
         root = QVBoxLayout(self)
@@ -95,7 +95,7 @@ class Home(QWidget):
         title.addSpacing(8)
         title.addWidget(label("Iris Check", "title"))
         title.addStretch()
-        title.addWidget(label("●  离线运行    /    v0.6", "accent"))
+        title.addWidget(label("●  离线运行    /    v0.7", "accent"))
         root.addLayout(title)
         people = QHBoxLayout()
         people.addWidget(label("当前用户  ", "muted"))
@@ -112,6 +112,7 @@ class Home(QWidget):
         self.storage_page()
         self.history_page()
         self.settings_page()
+        self.privacy_page()
         self.status = label("", "muted")
         root.addWidget(self.status)
         self.users.currentIndexChanged.connect(self.refresh)
@@ -167,7 +168,7 @@ class Home(QWidget):
         layout.addLayout(cards, 1)
         layout.addWidget(
             label(
-                "E   录入       C   普通比对       L   动作比对       Esc   取消或返回"
+                "E   录入       C   普通比对       L   动作比对       B   设备评测       Esc   取消或返回"
             )
         )
         layout.addWidget(
@@ -179,13 +180,13 @@ class Home(QWidget):
 
     def storage_page(self):
         layout = self.page("模板管理")
-        self.templates = table(["引擎与眼别", "状态", "操作"])
+        self.templates = table(["引擎与眼别", "完整性检查", "操作"])
         self.templates.verticalHeader().setDefaultSectionSize(38)
         self.templates.setMinimumHeight(275)
         layout.addWidget(self.templates)
         layout.addWidget(
             label(
-                "默认用户沿用旧版模板。撤销后须重新录入，已有历史可在比对历史页单独清空。",
+                "异常时请先检查 Windows 账户和备份。撤销后须重新录入，历史保留。",
                 "muted",
             )
         )
@@ -201,6 +202,79 @@ class Home(QWidget):
         self.clear_log = button("清空当前用户历史", self.clear, "danger")
         row.addWidget(self.clear_log)
         layout.addLayout(row)
+
+    def privacy_page(self):
+        layout = self.page("隐私与安全")
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        box, col = panel()
+        col.addWidget(label("当前档案   /   比对限制", "accent"))
+        self.retry_status = label("")
+        col.addWidget(self.retry_status)
+        col.addWidget(
+            label("连续 5 次失败，暂停比对 60 秒。\n各引擎和眼别共用计数。", "muted")
+        )
+        col.addStretch()
+        col.addWidget(button("查看模板校验", lambda: self.tabs.setCurrentIndex(1)))
+        row.addWidget(box, 1)
+        box, col = panel()
+        col.addWidget(label("当前 Windows 账户   /   历史", "accent"))
+        self.counts = label("")
+        col.addWidget(self.counts)
+        col.addWidget(
+            label("清空范围包括全部档案。\n保留已录入的模板和重试计数。", "muted")
+        )
+        col.addStretch()
+        self.purge_button = button("关闭记录并清空所有档案历史", self.purge, "danger")
+        col.addWidget(self.purge_button)
+        row.addWidget(box, 1)
+        layout.addLayout(row, 1)
+        layout.addWidget(
+            label(
+                "采集或动作失败、距离超过 0.32 均计入。此规则未经校准，不能用于身份判断。",
+                "muted",
+            )
+        )
+        layout.addWidget(
+            label(
+                "模板和历史正文受 Windows DPAPI 保护。昵称、设置和重试状态为明文。",
+                "muted",
+            )
+        )
+        self.retry_timer = QTimer(self)
+        self.retry_timer.timeout.connect(self.show_retry)
+
+    def show_retry(self):
+        try:
+            count, left = self.vault.throttle(self.uid)
+        except (sqlite3.Error, ValueError):
+            self.retry_status.setText("无法读取重试状态")
+            self.retry_timer.stop()
+            return
+        if left:
+            self.retry_status.setText(f"暂停比对   ·   剩余 {left} 秒")
+            if not self.retry_timer.isActive():
+                self.retry_timer.start(1000)
+        else:
+            self.retry_status.setText(f"连续失败    {count} / {MAX_FAILURES} 次")
+            self.retry_timer.stop()
+
+    def purge(self):
+        response = QMessageBox.question(
+            self,
+            "清空所有档案的比对历史",
+            "将关闭历史记录，并永久删除当前 Windows 账户下所有档案的比对历史。\n保留模板及重试状态。此操作无法撤销，确定继续？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if response == QMessageBox.Yes:
+
+            def clear_all():
+                self.vault.disable_and_clear_history()
+                self.history.setChecked(False)
+                self.refresh()
+
+            self.guard(clear_all)
 
     def settings_page(self):
         layout = self.page("设置中心")
@@ -288,17 +362,27 @@ class Home(QWidget):
         self.log.setRowCount(0)
         self.templates.setRowCount(0)
         self.clear_log.setEnabled(False)
+        self.retry_timer.stop()
+        self.counts.clear()
+        self.retry_status.clear()
+        self.purge_button.setEnabled(False)
         self.log_info.setText("")
         slots = self.vault.slots(uid)
         enabled = self.vault.settings()["history"]
         self.status.setText(
             f"已录入 {len(slots)} / 6 个模板     ·     历史记录{'已开启' if enabled else '已关闭'}     ·     档案共用当前 Windows 账户"
         )
-        if self.tabs.currentIndex() == 1:
+        if self.tabs.currentIndex() == 4:
+            current, total = self.vault.history_counts(uid)
+            self.counts.setText(f"当前档案   {current} 条     /     全部   {total} 条")
+            self.purge_button.setEnabled(bool(total or enabled))
+            self.show_retry()
+        elif self.tabs.currentIndex() == 1:
+            status = self.vault.audit(uid)
             fill(
                 self.templates,
                 [
-                    (label, "已录入" if slot in slots else "未录入", "")
+                    (label, status.get(slot, "未录入"), "")
                     for slot, label in SLOTS.items()
                 ],
             )
@@ -404,6 +488,7 @@ class Home(QWidget):
         self.show()
 
     def closeEvent(self, event):
+        self.retry_timer.stop()
         self.vault.db.close()
         QApplication.quit()
         super().closeEvent(event)

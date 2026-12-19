@@ -16,6 +16,7 @@ def run():
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     if sys.argv[1:] == ["--self-test"]:
         os.environ.pop("HOME_SCREENSHOT", None)
+        os.environ.pop("BENCH_SCREENSHOT", None)
         from test_desktop import test
 
         test()

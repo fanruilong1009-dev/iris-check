@@ -20,7 +20,8 @@ class DeviceTests(unittest.TestCase):
         device.read.side_effect = [(True, eye()), (False, None)]
         output = Queue()
         stream(False, 0, Event(), [(2, 0, None)], output)
-        generation, view, sample, _, _, latency = output.get_nowait()
+        generation, view, sample, _, _, latency, size = output.get_nowait()
+        self.assertEqual(size, eye().shape[1::-1])
         self.assertEqual(generation, 2)
         self.assertGreater(latency, 0)
         self.assertIsNotNone(sample)

@@ -30,6 +30,23 @@ from PySide6.QtWidgets import (
 from scan import FRAMES, MAX_DRIFT, TOP, analyze, fuse
 from vault import DEFAULT, DEFAULTS, ENGINES, Vault
 
+BENCH_FRAMES = 30
+MODEL_ERROR = "模型不可用，请检查文件和依赖或切回经典模式"
+
+
+def benchmark_summary(rows, demo, engine, size):
+    elapsed = rows[-1][0] - rows[0][0]
+    fps = (len(rows) - 1) / elapsed if elapsed > 0 else 0
+    median, p95 = np.percentile([r[1] for r in rows], [50, 95])
+    good = sum(r[2] for r in rows)
+    source = "合成演示" if demo else "摄像头"
+    name = ("经典自动", "经典手动", "AI 标准", "AI 快速")[engine]
+    return (
+        f"{source} · {name} · {size[0]}×{size[1]} · 质检 {good}/{len(rows)}\n"
+        f"预览 {fps:.1f} FPS · 中位数 {median:.0f} ms · P95 {p95:.0f} ms"
+    )
+
+
 STYLE = """
 QWidget {background:#0b111b;color:#e7eef9;font-size:14px}
 QFrame#panel {background:#121d2c;border:1px solid #223149;border-radius:15px}
@@ -121,7 +138,17 @@ def stream(demo, index, stop, config, out):
                     return
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             if action in PROMPTS:
-                out.put((generation, preview(frame, None, True), None, "", gray, None))
+                out.put(
+                    (
+                        generation,
+                        preview(frame, None, True),
+                        None,
+                        "",
+                        gray,
+                        None,
+                        frame.shape[1::-1],
+                    )
+                )
                 stop.wait(0.06)
                 continue
             try:
@@ -132,9 +159,7 @@ def stream(demo, index, stop, config, out):
                         model = Segmenter(fast=tracking == 3)
                         model_index = tracking
                     except (OSError, ValueError, ImportError, RuntimeError) as exc:
-                        raise ValueError(
-                            "模型不可用，请检查文件和依赖或切回经典模式"
-                        ) from exc
+                        raise ValueError(MODEL_ERROR) from exc
                 sample = analyze(
                     gray,
                     tracking == 0,
@@ -156,6 +181,7 @@ def stream(demo, index, stop, config, out):
                     hint,
                     gray if action == "anchor" else None,
                     (time.monotonic() - started) * 1000,
+                    frame.shape[1::-1],
                 )
             )
             i += 1
@@ -202,6 +228,7 @@ class Window(QWidget):
         profile = "" if demo else self.vault.profiles()[uid]
         self.prefs = DEFAULTS if settings is None else settings
         self.times = deque(maxlen=20)
+        self.benchmark_rows = []
         self.refs = {}
         self.mode = None
         self.ready = False
@@ -215,14 +242,14 @@ class Window(QWidget):
         self.anchor = None
         self.deadline = None
         self.frames = FRAMES
-        self.setWindowTitle("Iris Check  •  v0.6")
+        self.setWindowTitle("Iris Check  •  v0.7")
         self.setStyleSheet(STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(16)
         top = QHBoxLayout()
         top.addWidget(label("Iris Check", "title"))
-        top.addWidget(label("   /   虹膜采集实验室     v0.6", "muted"))
+        top.addWidget(label("   /   虹膜采集实验室     v0.7", "muted"))
         top.addStretch()
         top.addWidget(
             label(
@@ -254,6 +281,7 @@ class Window(QWidget):
         col.addLayout(header)
         self.feed = label("正在准备画面…", "feed")
         self.feed.setFixedSize(608, 342)
+        col.setSpacing(10)
         self.feed.setAlignment(Qt.AlignCenter)
         col.addWidget(self.feed)
         self.hint = label("请将一只眼睛靠近镜头", "accent")
@@ -321,7 +349,19 @@ class Window(QWidget):
         side.addLayout(eyes)
         actions = QHBoxLayout()
         self.result = label("请先录入，再用同一只眼比对")
+        self.result.setWordWrap(True)
         actions.addWidget(self.result, 1)
+        self.copy_result = QPushButton("复制报告")
+        self.copy_result.setToolTip("复制本次评测文字，不包含画面、模板或用户信息")
+        self.copy_result.clicked.connect(
+            lambda: QApplication.clipboard().setText(self.result.text())
+        )
+        self.copy_result.hide()
+        actions.addWidget(self.copy_result)
+        self.bench = QPushButton("设备评测   B")
+        self.bench.setShortcut("B")
+        self.bench.setToolTip("统计 30 帧预览性能和质检结果，无需录入，不保存画面")
+        self.bench.clicked.connect(lambda: self.start("b"))
         self.enroll = QPushButton("录入   E")
         self.enroll.setObjectName("primary")
         self.compare = QPushButton("比对   C")
@@ -332,7 +372,7 @@ class Window(QWidget):
         )
         self.live.clicked.connect(lambda: self.start("l"))
         self.cancel = QPushButton("取消")
-        for btn in (self.enroll, self.compare, self.live, self.cancel):
+        for btn in (self.bench, self.enroll, self.compare, self.live, self.cancel):
             actions.addWidget(btn)
         root.addLayout(actions)
         self.progress = bar()
@@ -369,6 +409,7 @@ class Window(QWidget):
         for btn in self.group.buttons():
             btn.setEnabled(idle)
         self.tracking.setEnabled(idle)
+        self.bench.setEnabled(idle and self.ready)
         self.enroll.setEnabled(idle and self.ready)
         self.compare.setEnabled(idle and self.ready)
         self.live.setEnabled(idle and self.ready)
@@ -392,6 +433,7 @@ class Window(QWidget):
         if self.mode or not self.ready:
             return
         self.invalidate()
+        self.copy_result.hide()
         self.mode = mode
         self.eye = ("l", "r")[self.group.checkedId()]
         if self.tracking.currentIndex() >= 2:
@@ -400,24 +442,44 @@ class Window(QWidget):
             ) + self.eye
         self.progress.setValue(0)
         self.result.setText("准备采集…")
-        if mode == "l":
-            if self.demo and self.eye not in self.refs:
+        if mode == "b":
+            self.progress.setMaximum(BENCH_FRAMES)
+        if mode in ("c", "l"):
+            if self.demo and mode == "l" and self.eye not in self.refs:
                 self.reset("请先录入此眼的演示模板")
                 return
             try:
+                if not self.demo:
+                    self.vault.check_retry(self.uid)
                 if not self.demo and self.eye not in self.vault.slots(self.uid):
                     self.reset("请先在当前模式录入此眼模板")
                     return
+            except ValueError as exc:
+                self.reset(str(exc))
+                return
             except (OSError, sqlite3.Error):
                 self.reset("无法读取模板目录")
                 return
+        if mode == "l":
             self.invalidate("anchor")
             self.deadline = time.monotonic() + 8
             self.result.setText("动作准备   ·   正视镜头并露出眼周")
             self.progress.setMaximum(4)
         self.controls()
 
+    def fail_capture(self, message):
+        if not self.demo and self.mode in ("c", "l"):
+            try:
+                message += self.vault.attempt(self.uid, True)
+            except ValueError as exc:
+                message = str(exc)
+            except sqlite3.Error:
+                message = "无法更新重试状态，本轮已取消"
+        self.reset(message)
+
     def reset(self, message):
+        self.copy_result.hide()
+        self.benchmark_rows.clear()
         self.stack.setCurrentIndex(0)
         if self.mode == "l":
             self.invalidate()
@@ -485,6 +547,10 @@ class Window(QWidget):
                     distance(self.anchor, code) <= MAX_DRIFT,
                     "动作前后纹理不一致，请重试",
                 )
+        except ValueError as exc:
+            self.fail_capture(str(exc))
+            return
+        try:
             if self.demo:
                 if self.mode == "e":
                     self.refs[self.eye] = code
@@ -520,7 +586,7 @@ class Window(QWidget):
                 else:
                     self.challenge.check_time(now)
             except ValueError as exc:
-                self.reset(str(exc))
+                self.fail_capture(str(exc))
                 return
         try:
             packet = self.out.get_nowait()
@@ -534,7 +600,7 @@ class Window(QWidget):
             self.reset("未保存本轮数据")
             self.show_metrics(None)
             return
-        generation, view, sample, hint, gray, latency = packet
+        generation, view, sample, hint, gray, latency, size = packet
         if generation != self.config[0][0]:
             return
         if self.prefs["metrics"]:
@@ -562,13 +628,30 @@ class Window(QWidget):
         if not self.ready:
             self.ready = True
             self.controls()
+        if self.mode and hint == MODEL_ERROR:
+            self.reset(MODEL_ERROR)
+            return
+        if self.mode == "b":
+            self.benchmark_rows.append((now, latency, sample is not None))
+            count = len(self.benchmark_rows)
+            self.progress.setValue(count)
+            self.result.setText(
+                f"性能评测   {count} / {BENCH_FRAMES} 帧    ·    请保持取景稳定"
+            )
+            if count == BENCH_FRAMES:
+                report = benchmark_summary(
+                    self.benchmark_rows, self.demo, self.tracking.currentIndex(), size
+                )
+                self.reset(report)
+                self.copy_result.show()
+            return
         if self.mode == "l" and gray is not None:
             try:
                 self.advance(sample, gray, now)
-            except (ValueError, cv2.error) as exc:
-                self.reset(
-                    str(exc) if isinstance(exc, ValueError) else "跟踪异常，请重试"
-                )
+            except ValueError as exc:
+                self.fail_capture(str(exc))
+            except cv2.error:
+                self.reset("跟踪异常，请重试")
             return
         if self.mode:
             self.count += 1
