@@ -100,13 +100,41 @@ def test():
             frame = eye()
             for _ in range(30):
                 w.out.put_nowait(
-                    (w.config[0][0], frame, None, "", None, 10, (1920, 1080))
+                    (
+                        w.config[0][0],
+                        frame,
+                        None,
+                        "",
+                        None,
+                        10,
+                        (1920, 1080),
+                        "自动对焦已开启",
+                        1.0,
+                    )
                 )
                 w.tick()
             assert "摄像头" in w.result.text() and "1920×1080" in w.result.text()
             assert "质检 0/30" in w.result.text() and not w.samples
+            assert "自动对焦已开启" in w.result.text()
             w.start("c")
+            assert not w.light.isEnabled()
+            rejected = (
+                w.config[0][0],
+                frame,
+                None,
+                "",
+                None,
+                10,
+                (1920, 1080),
+                "自动对焦已开启",
+                1.0,
+            )
+            for _ in range(w.frames):
+                w.out.put_nowait(rejected)
+                w.tick()
+            assert w.mode == "c" and "补采中" in w.result.text()
             w.cancel.click()
+            assert w.light.isEnabled() and w.count == 0
             assert home.vault.throttle(DEFAULT) == (0, 0)
             w.start("l")
             w.deadline = 0

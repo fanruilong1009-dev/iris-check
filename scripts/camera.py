@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 from challenge import PROMPTS, Challenge, Detector
 from iris import distance, require
+from optics import lighting, open_camera
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
@@ -27,23 +28,26 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from scan import FRAMES, MAX_DRIFT, TOP, analyze, fuse
+from scan import FRAMES, MAX_DRIFT, MIN_SUPPORT, TOP, analyze, fuse
 from vault import DEFAULT, DEFAULTS, ENGINES, Vault
 
 BENCH_FRAMES = 30
 MODEL_ERROR = "模型不可用，请检查文件和依赖或切回经典模式"
 
 
-def benchmark_summary(rows, demo, engine, size):
+def benchmark_summary(rows, demo, engine, size, focus, compensate, dim):
     elapsed = rows[-1][0] - rows[0][0]
     fps = (len(rows) - 1) / elapsed if elapsed > 0 else 0
     median, p95 = np.percentile([r[1] for r in rows], [50, 95])
     good = sum(r[2] for r in rows)
-    source = "合成演示" if demo else "摄像头"
+    source = ("合成演示（暗）" if dim else "合成演示") if demo else "摄像头"
+    boosted = sum(r[3] > 1 for r in rows)
+    correction = f"弱光补偿 {boosted} 帧" if compensate else "弱光补偿已关闭"
     name = ("经典自动", "经典手动", "AI 标准", "AI 快速")[engine]
     return (
         f"{source} · {name} · {size[0]}×{size[1]} · 质检 {good}/{len(rows)}\n"
-        f"预览 {fps:.1f} FPS · 中位数 {median:.0f} ms · P95 {p95:.0f} ms"
+        f"预览 {fps:.1f} FPS · 中位数 {median:.0f} ms · P95 {p95:.0f} ms\n"
+        f"{focus} · {correction}"
     )
 
 
@@ -108,35 +112,49 @@ def preview(frame, sample, auto):
     return cv2.flip(view, 1)
 
 
-def stream(demo, index, stop, config, out):
+def stream(demo, index, stop, config, out, request_focus=True):
     cap = None
     model = None
     model_index = None
+    focus = "无实体设备"
+    previous = None
+    previous_key = None
     try:
         if demo:
             from demo import eye, motion, response
 
             base = eye()
         else:
-            cap = cv2.VideoCapture(index)
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+            try:
+                cap, first, focus = open_camera(index, stop, request_focus)
+            except OSError as exc:
+                out.put(str(exc))
+                return
         i = 0
         while not stop.is_set():
             if out.full():
                 stop.wait(0.008)
                 continue
             started = time.monotonic()
-            generation, tracking, action = config[0]
+            generation, tracking, action, compensate, dim = config[0]
             ai = tracking >= 2
             if demo:
                 frame = response(base, action) if action else motion(base, i)
+                if dim:
+                    frame = cv2.convertScaleAbs(frame, alpha=0.36)
+            elif i == 0:
+                frame = first
+                first = None
             else:
                 ok, frame = cap.read()
-                if not ok:
+                if not ok or frame is None or not frame.size:
                     out.put("无法读取画面，请检查摄像头权限和占用情况")
                     return
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            key = (generation, gray.shape)
+            if key != previous_key:
+                previous = None
+                previous_key = key
             if action in PROMPTS:
                 out.put(
                     (
@@ -147,10 +165,14 @@ def stream(demo, index, stop, config, out):
                         gray,
                         None,
                         frame.shape[1::-1],
+                        focus,
+                        1.0,
                     )
                 )
+                i += 1
                 stop.wait(0.06)
                 continue
+            gain = 1.0
             try:
                 if ai and model_index != tracking:
                     from segment import Segmenter
@@ -160,17 +182,27 @@ def stream(demo, index, stop, config, out):
                         model_index = tracking
                     except (OSError, ValueError, ImportError, RuntimeError) as exc:
                         raise ValueError(MODEL_ERROR) from exc
+                adjusted, gain = lighting(gray, compensate)
                 sample = analyze(
-                    gray,
+                    adjusted,
                     tracking == 0,
                     model if ai else None,
+                    previous=previous,
+                    raw=gray,
                 )
+                if tracking == 0:
+                    previous = (
+                        round(sample.x),
+                        round(sample.y),
+                        max(160, round(sample.radius * 1.5)),
+                    )
                 hint = (
                     "绿色为 AI 可用区域，请保持单眼居中"
                     if ai
                     else "已定位虹膜边界，请保持稳定"
                 )
             except ValueError as exc:
+                previous = None
                 sample = None
                 hint = str(exc)
             out.put(
@@ -182,6 +214,8 @@ def stream(demo, index, stop, config, out):
                     gray if action == "anchor" else None,
                     (time.monotonic() - started) * 1000,
                     frame.shape[1::-1],
+                    focus,
+                    gain,
                 )
             )
             i += 1
@@ -217,7 +251,15 @@ def panel():
 
 
 class Window(QWidget):
-    def __init__(self, demo=False, index=0, vault=None, uid=DEFAULT, settings=None):
+    def __init__(
+        self,
+        demo=False,
+        index=0,
+        vault=None,
+        uid=DEFAULT,
+        settings=None,
+        request_focus=True,
+    ):
         super().__init__()
         self.demo = demo
         self.vault = vault
@@ -236,21 +278,41 @@ class Window(QWidget):
         self.count = 0
         self.stop = Event()
         self.out = Queue(1)
-        self.config = [(0, 0, None)]
+        self.config = [(0, self.prefs["engine"], None, True, False)]
         self.challenge = None
         self.detector = None
         self.anchor = None
         self.deadline = None
         self.frames = FRAMES
-        self.setWindowTitle("Iris Check  •  v0.7")
+        self.setWindowTitle("Iris Check  •  v0.8")
         self.setStyleSheet(STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(16)
         top = QHBoxLayout()
         top.addWidget(label("Iris Check", "title"))
-        top.addWidget(label("   /   虹膜采集实验室     v0.7", "muted"))
+        top.addWidget(label("   /   虹膜采集实验室     v0.8", "muted"))
         top.addStretch()
+        self.focus_status = label("等待设备", "muted")
+        self.focus_status.setVisible(not demo)
+        self.focus_status.setToolTip(
+            "显示驱动报告的状态。请根据画面清晰度判断实际对焦效果。"
+        )
+        top.addWidget(self.focus_status)
+        self.dim = QPushButton("模拟弱光")
+        self.dim.setCheckable(True)
+        self.dim.setVisible(demo)
+        self.dim.clicked.connect(self.change)
+        top.addWidget(self.dim)
+        self.light = QPushButton("弱光补偿 · 自动")
+        self.light.setCheckable(True)
+        self.light.setChecked(True)
+        self.light.setToolTip(
+            "仅对较暗的画面做有限增益。预览和曝光指标始终使用原始亮度。"
+        )
+        self.light.clicked.connect(self.change)
+        top.addWidget(self.light)
+        top.addSpacing(10)
         top.addWidget(
             label(
                 "●   合成演示   ·   仅内存"
@@ -275,7 +337,6 @@ class Window(QWidget):
         self.tracking = QComboBox()
         self.tracking.addItems(ENGINES)
         self.tracking.setCurrentIndex(self.prefs["engine"])
-        self.config[0] = (0, self.prefs["engine"], None)
         self.frames = TOP if self.prefs["engine"] >= 2 else FRAMES
         header.addWidget(self.tracking)
         col.addLayout(header)
@@ -399,7 +460,7 @@ class Window(QWidget):
         self.timer.start(25)
         self.worker = Thread(
             target=stream,
-            args=(demo, index, self.stop, self.config, self.out),
+            args=(demo, index, self.stop, self.config, self.out, request_focus),
             daemon=True,
         )
         self.worker.start()
@@ -409,6 +470,8 @@ class Window(QWidget):
         for btn in self.group.buttons():
             btn.setEnabled(idle)
         self.tracking.setEnabled(idle)
+        self.light.setEnabled(idle)
+        self.dim.setEnabled(idle)
         self.bench.setEnabled(idle and self.ready)
         self.enroll.setEnabled(idle and self.ready)
         self.compare.setEnabled(idle and self.ready)
@@ -416,9 +479,18 @@ class Window(QWidget):
         self.cancel.setEnabled(not idle)
 
     def invalidate(self, action=None):
-        self.config[0] = (self.config[0][0] + 1, self.tracking.currentIndex(), action)
+        self.config[0] = (
+            self.config[0][0] + 1,
+            self.tracking.currentIndex(),
+            action,
+            self.light.isChecked(),
+            self.dim.isChecked(),
+        )
 
     def change(self, *_):
+        self.light.setText(
+            "弱光补偿 · 自动" if self.light.isChecked() else "弱光补偿 · 关闭"
+        )
         self.times.clear()
         self.invalidate()
         self.frames = TOP if self.tracking.currentIndex() >= 2 else FRAMES
@@ -600,7 +672,7 @@ class Window(QWidget):
             self.reset("未保存本轮数据")
             self.show_metrics(None)
             return
-        generation, view, sample, hint, gray, latency, size = packet
+        generation, view, sample, hint, gray, latency, size, focus, gain = packet
         if generation != self.config[0][0]:
             return
         if self.prefs["metrics"]:
@@ -623,7 +695,8 @@ class Window(QWidget):
                 self.feed.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
             )
         )
-        self.hint.setText(hint)
+        self.focus_status.setText(f"{size[0]}×{size[1]}   ·   {focus}")
+        self.hint.setText((f"补偿 ×{gain:.2f}   ·   " if gain > 1 else "") + hint)
         self.show_metrics(sample)
         if not self.ready:
             self.ready = True
@@ -632,7 +705,7 @@ class Window(QWidget):
             self.reset(MODEL_ERROR)
             return
         if self.mode == "b":
-            self.benchmark_rows.append((now, latency, sample is not None))
+            self.benchmark_rows.append((now, latency, sample is not None, gain))
             count = len(self.benchmark_rows)
             self.progress.setValue(count)
             self.result.setText(
@@ -640,7 +713,13 @@ class Window(QWidget):
             )
             if count == BENCH_FRAMES:
                 report = benchmark_summary(
-                    self.benchmark_rows, self.demo, self.tracking.currentIndex(), size
+                    self.benchmark_rows,
+                    self.demo,
+                    self.tracking.currentIndex(),
+                    size,
+                    focus,
+                    self.light.isChecked(),
+                    self.dim.isChecked(),
                 )
                 self.reset(report)
                 self.copy_result.show()
@@ -658,11 +737,19 @@ class Window(QWidget):
             if sample is not None:
                 sample.overlay = None
                 self.samples.append(sample)
-            self.progress.setValue(self.count)
-            self.result.setText(
-                f"采集中   {self.count} / {self.frames}     ·     通过质检 {len(self.samples)} 帧"
+            extra = (
+                self.count >= self.frames
+                and len(self.samples) < MIN_SUPPORT
+                and not self.demo
             )
-            if self.count == self.frames:
+            limit = self.frames * 2 if extra else self.frames
+            self.progress.setMaximum(limit)
+            self.progress.setValue(self.count)
+            stage = "合格帧不足，补采中" if extra else "采集中"
+            self.result.setText(
+                f"{stage}   {self.count} / {limit}   ·   通过质检 {len(self.samples)} 帧"
+            )
+            if self.count >= limit:
                 self.finish()
 
     def show_metrics(self, sample):

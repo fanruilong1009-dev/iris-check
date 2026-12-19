@@ -1,0 +1,27 @@
+{
+  "normal": {
+    "frames": 12,
+    "off": 12,
+    "auto": 12
+  },
+  "dim": {
+    "frames": 12,
+    "off": 0,
+    "auto": 12
+  },
+  "dim_noisy": {
+    "frames": 12,
+    "off": 0,
+    "auto": 0
+  },
+  "dim_blurred": {
+    "frames": 12,
+    "off": 0,
+    "auto": 0
+  },
+  "very_dark": {
+    "frames": 12,
+    "off": 0,
+    "auto": 0
+  }
+}

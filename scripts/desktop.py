@@ -39,7 +39,7 @@ QTabBar::tab {background:#0b111b; padding:12px 22px;color:#99afc5; border-bottom
 QTabBar::tab:selected {color:#70e8c7;border-bottom:2px solid #70e8c7;font-weight:600}
 QTableWidget {border:1px solid #223149;border-radius:8px;selection-background-color:#18473e; selection-color:#ddfff5}
 QHeaderView::section {background:#142337;color:#a9bfd4; border:0;padding:9px}
-QCheckBox {padding:5px; spacing:9px}
+QCheckBox {background:transparent;padding:5px; spacing:9px}
 QCheckBox::indicator {width:16px;height:16px;border:1px solid #607995;background:#132133;border-radius:5px}
 QCheckBox::indicator:checked {background:#67ebc4;border:3px solid #246452;width:12px;height:12px}
 """
@@ -82,7 +82,7 @@ class Home(QWidget):
             Vault.local() if sys.platform == "win32" else Vault(None)
         )
         self.window = None
-        self.setWindowTitle("Iris Check  •  v0.7")
+        self.setWindowTitle("Iris Check  •  v0.8")
         self.setMinimumWidth(780)
         self.setStyleSheet(THEME)
         root = QVBoxLayout(self)
@@ -95,7 +95,7 @@ class Home(QWidget):
         title.addSpacing(8)
         title.addWidget(label("Iris Check", "title"))
         title.addStretch()
-        title.addWidget(label("●  离线运行    /    v0.7", "accent"))
+        title.addWidget(label("●  离线运行    /    v0.8", "accent"))
         root.addLayout(title)
         people = QHBoxLayout()
         people.addWidget(label("当前用户  ", "muted"))
@@ -158,6 +158,12 @@ class Home(QWidget):
                 col.addWidget(label("首次使用建议先体验演示", "muted"))
                 col.addWidget(self.demo_button)
             else:
+                self.request_focus = QCheckBox("请求自动对焦（设备支持时）")
+                self.request_focus.setChecked(True)
+                self.request_focus.setToolTip(
+                    "取消勾选将沿用设备的对焦设置。部分驱动会保留设置。"
+                )
+                col.addWidget(self.request_focus)
                 row = QHBoxLayout()
                 row.addWidget(label("摄像头编号", "muted"))
                 row.addStretch()
@@ -474,6 +480,7 @@ class Home(QWidget):
                 vault=self.vault,
                 uid=self.uid,
                 settings=self.vault.settings(),
+                request_focus=self.request_focus.isChecked(),
             )
             self.window.setAttribute(Qt.WA_DeleteOnClose)
             self.window.destroyed.connect(self.restore)

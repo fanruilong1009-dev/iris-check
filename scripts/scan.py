@@ -38,9 +38,17 @@ def locations(gray):
     sm = cv2.GaussianBlur(small, (5, 5), 1)
     low = np.percentile(sm, 0.5)
     proposals = []
-    for threshold in (low + 18, low + 36):
+    thresholds = [low + 18, low + 36]
+    if low < 5:
+        # Digital black borders can consume the whole lower percentile.
+        interior = sm[sm > 5]
+        if interior.size:
+            thresholds.append(np.percentile(interior, 0.5) + 18)
+    # A dark border encloses valid features and hides them in RETR_EXTERNAL.
+    retrieval = cv2.RETR_LIST if low < 5 else cv2.RETR_EXTERNAL
+    for threshold in thresholds:
         mask = (sm < threshold).astype(np.uint8)
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        contours, _ = cv2.findContours(mask, retrieval, cv2.CHAIN_APPROX_SIMPLE)
         for shape in contours:
             u, v, a, b = cv2.boundingRect(shape)
             if min(a, b) < max(6, 25 * scale) or not 0.70 < a / b < 1.43:
@@ -63,28 +71,47 @@ def locations(gray):
             break
 
 
-def analyze(gray, auto=True, segmenter=None):
+def search_regions(gray, auto, previous):
     h, w = gray.shape
+    if auto:
+        if previous is not None:
+            yield previous
+        yield from locations(gray)
+    # Always try the centre if off-axis candidates failed quality checks.
+    yield w // 2, h // 2, 200
+
+
+def analyze(gray, auto=True, segmenter=None, *, previous=None, raw=None):
+    h, w = gray.shape
+    if raw is None:
+        raw = gray
     if segmenter is not None:
         from segment import extract_ai
 
         x0, y0 = max(0, (w - 960) // 2), max(0, (h - 720) // 2)
         crop = gray[y0 : h - y0, x0 : w - x0]
         code, info = extract_ai(crop, segmenter)
-        return make_sample(crop, x0, y0, code, info)
-    options = list(locations(gray)) if auto else []
-    if not options:
-        options = [(w // 2, h // 2, 200)]
+        return make_sample(raw[y0 : h - y0, x0 : w - x0], x0, y0, code, info)
     reason = None
-    for cx, cy, half in options:
+    checked = set()
+    for cx, cy, half in search_regions(gray, auto, previous):
         half = min(half, cx, cy, w - cx, h - cy)
+        if half <= 0 or (cx, cy, half) in checked:
+            continue
+        checked.add((cx, cy, half))
         crop = gray[cy - half : cy + half, cx - half : cx + half]
         try:
             code, info = extract_gray(crop)
         except ValueError as exc:
             reason = reason or str(exc)
             continue
-        return make_sample(crop, cx - half, cy - half, code, info)
+        return make_sample(
+            raw[cy - half : cy + half, cx - half : cx + half],
+            cx - half,
+            cy - half,
+            code,
+            info,
+        )
     raise ValueError(reason or "请将单眼靠近镜头")
 
 

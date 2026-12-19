@@ -13,3 +13,5 @@ __pycache__/
 *.csv
 !docs/action.png
 !docs/home.png
+
+!docs/dim.png

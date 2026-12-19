@@ -2,11 +2,13 @@
 
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 from demo import eye, motion
 from iris import distance
+from optics import lighting
 from scan import analyze, fuse
 
 
@@ -54,6 +56,43 @@ class ScanTests(unittest.TestCase):
             fuse(self.samples[:2])
         with self.assertRaisesRegex(ValueError, "差异"):
             fuse([analyze(gray(eye(i))) for i in range(3)])
+
+    def test_lighting(self):
+        frame = gray(self.base)
+        self.assertIs(lighting(frame, True)[0], frame)
+        dim = cv2.convertScaleAbs(frame, alpha=0.36)
+        self.assertIs(lighting(dim, False)[0], dim)
+        adjusted, gain = lighting(dim, True)
+        self.assertTrue(1 < gain <= 1.8)
+        s = analyze(adjusted, raw=dim)
+        self.assertLess(s.exposure, analyze(adjusted).exposure)
+        self.assertLess(distance(s.code, analyze(frame).code), 0.2)
+        for level in (10, 240):
+            with self.assertRaises(ValueError):
+                lighting(np.full_like(frame, level), True)
+        noisy = np.clip(
+            dim + np.random.default_rng(8).normal(0, 18, dim.shape), 0, 255
+        ).astype(np.uint8)
+        with self.assertRaisesRegex(ValueError, "噪声"):
+            lighting(noisy, True)
+        with self.assertRaises(ValueError):
+            analyze(lighting(cv2.GaussianBlur(dim, (41, 41), 9), True)[0])
+
+    def test_tracking_and_reacquisition(self):
+        frame = gray(self.base)
+        with patch(
+            "scan.locations", side_effect=AssertionError("unneeded global scan")
+        ):
+            sample = analyze(frame, previous=(470, 275, 225))
+            self.assertAlmostEqual(sample.x, 480, delta=2)
+        canvas = np.zeros((1080, 1920), np.uint8)
+        canvas[140:680, 850:1810] = frame
+        sample = analyze(canvas, previous=(400, 500, 200))
+        self.assertAlmostEqual(sample.x, 1330, delta=2)
+        with patch("scan.locations", return_value=[(100, 120, 100)]):
+            self.assertAlmostEqual(analyze(frame).x, 480, delta=2)
+        with self.assertRaises(ValueError):
+            analyze(np.zeros_like(frame), previous=(480, 270, 210))
 
     def test_masks(self):
         s = self.samples[0]
