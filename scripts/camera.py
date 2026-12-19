@@ -1,10 +1,10 @@
 """Windows camera desktop and an isolated synthetic demo."""
 
 import argparse
-import os
+import sqlite3
 import sys
 import time
-from pathlib import Path
+from collections import deque
 from queue import Empty, Queue
 from threading import Event, Thread
 
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from scan import FRAMES, MAX_DRIFT, TOP, analyze, fuse
+from vault import DEFAULT, DEFAULTS, ENGINES, Vault
 
 STYLE = """
 QWidget {background:#0b111b;color:#e7eef9;font-size:14px}
@@ -51,31 +52,11 @@ QProgressBar::chunk {background:#61dbbb;border-radius:3px}
 
 
 def process(mode, eye, code):
-    import win32crypt as dp
-    from pywintypes import error as DPError
-
+    vault = Vault.local()
     try:
-        return store_template(dp, mode, eye, code)
-    except DPError as exc:
-        raise OSError("Windows DPAPI 操作失败") from exc
-
-
-def store_template(dp, mode, eye, code):
-
-    folder = Path(os.environ["LOCALAPPDATA"]) / "IrisCheck"
-    folder.mkdir(exist_ok=True)
-    path = folder / (eye + ".bin")
-    entropy = ("iris-camera-v1-" + eye).encode()
-    if mode == "e":
-        sealed = dp.CryptProtectData(
-            np.packbits(code).tobytes(), "IrisCheck", entropy, None, None, 1
-        )
-        with path.open("xb") as f:
-            f.write(sealed)
-        return "模板已加密保存"
-    _, data = dp.CryptUnprotectData(path.read_bytes(), entropy, None, None, 1)
-    ref = np.unpackbits(np.frombuffer(data, np.uint8)).astype(bool).reshape(code.shape)
-    return f"汉明距离  {distance(ref, code):.4f}"
+        return vault.apply(DEFAULT, mode, eye, code)
+    finally:
+        vault.db.close()
 
 
 def preview(frame, sample, auto):
@@ -140,7 +121,7 @@ def stream(demo, index, stop, config, out):
                     return
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             if action in PROMPTS:
-                out.put((generation, preview(frame, None, True), None, "", gray))
+                out.put((generation, preview(frame, None, True), None, "", gray, None))
                 stop.wait(0.06)
                 continue
             try:
@@ -174,6 +155,7 @@ def stream(demo, index, stop, config, out):
                     sample,
                     hint,
                     gray if action == "anchor" else None,
+                    (time.monotonic() - started) * 1000,
                 )
             )
             i += 1
@@ -209,9 +191,17 @@ def panel():
 
 
 class Window(QWidget):
-    def __init__(self, demo=False, index=0):
+    def __init__(self, demo=False, index=0, vault=None, uid=DEFAULT, settings=None):
         super().__init__()
         self.demo = demo
+        self.vault = vault
+        self.uid = uid
+        self.owns_vault = not demo and vault is None
+        if self.owns_vault:
+            self.vault = Vault.local()
+        profile = "" if demo else self.vault.profiles()[uid]
+        self.prefs = DEFAULTS if settings is None else settings
+        self.times = deque(maxlen=20)
         self.refs = {}
         self.mode = None
         self.ready = False
@@ -225,20 +215,20 @@ class Window(QWidget):
         self.anchor = None
         self.deadline = None
         self.frames = FRAMES
-        self.setWindowTitle("Iris Check  •  v0.5")
+        self.setWindowTitle("Iris Check  •  v0.6")
         self.setStyleSheet(STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(16)
         top = QHBoxLayout()
         top.addWidget(label("Iris Check", "title"))
-        top.addWidget(label("   /   虹膜采集实验室     v0.5", "muted"))
+        top.addWidget(label("   /   虹膜采集实验室     v0.6", "muted"))
         top.addStretch()
         top.addWidget(
             label(
                 "●   合成演示   ·   仅内存"
                 if demo
-                else "●   本机摄像头   ·   本地处理",
+                else f"●   {profile}   ·   本地处理",
                 "accent",
             )
         )
@@ -251,15 +241,15 @@ class Window(QWidget):
         header = QHBoxLayout()
         header.addWidget(label("镜像预览"))
         header.addStretch()
+        self.telemetry = label("等待画面", "muted")
+        self.telemetry.setVisible(bool(self.prefs["metrics"]))
+        header.addWidget(self.telemetry)
+        header.addSpacing(8)
         self.tracking = QComboBox()
-        self.tracking.addItems(
-            [
-                "经典 · 自动定位",
-                "经典 · 手动居中",
-                "AI 分割 · 单眼居中",
-                "AI 快速 · 单眼居中",
-            ]
-        )
+        self.tracking.addItems(ENGINES)
+        self.tracking.setCurrentIndex(self.prefs["engine"])
+        self.config[0] = (0, self.prefs["engine"], None)
+        self.frames = TOP if self.prefs["engine"] >= 2 else FRAMES
         header.addWidget(self.tracking)
         col.addLayout(header)
         self.feed = label("正在准备画面…", "feed")
@@ -326,7 +316,7 @@ class Window(QWidget):
             btn = QPushButton(name)
             btn.setCheckable(True)
             self.group.addButton(btn, i)
-            btn.setChecked(i == 0)
+            btn.setChecked(i == self.prefs["eye"])
             eyes.addWidget(btn)
         side.addLayout(eyes)
         actions = QHBoxLayout()
@@ -346,7 +336,7 @@ class Window(QWidget):
             actions.addWidget(btn)
         root.addLayout(actions)
         self.progress = bar()
-        self.progress.setMaximum(FRAMES)
+        self.progress.setMaximum(self.frames)
         root.addWidget(self.progress)
         root.addWidget(
             label(
@@ -388,6 +378,7 @@ class Window(QWidget):
         self.config[0] = (self.config[0][0] + 1, self.tracking.currentIndex(), action)
 
     def change(self, *_):
+        self.times.clear()
         self.invalidate()
         self.frames = TOP if self.tracking.currentIndex() >= 2 else FRAMES
         self.progress.setMaximum(self.frames)
@@ -413,15 +404,12 @@ class Window(QWidget):
             if self.demo and self.eye not in self.refs:
                 self.reset("请先录入此眼的演示模板")
                 return
-            if (
-                not self.demo
-                and not (
-                    Path(os.getenv("LOCALAPPDATA", ""))
-                    / "IrisCheck"
-                    / (self.eye + ".bin")
-                ).is_file()
-            ):
-                self.reset("请先在当前模式录入此眼模板")
+            try:
+                if not self.demo and self.eye not in self.vault.slots(self.uid):
+                    self.reset("请先在当前模式录入此眼模板")
+                    return
+            except (OSError, sqlite3.Error):
+                self.reset("无法读取模板目录")
                 return
             self.invalidate("anchor")
             self.deadline = time.monotonic() + 8
@@ -506,7 +494,7 @@ class Window(QWidget):
                         raise FileNotFoundError
                     msg = f"汉明距离  {distance(self.refs[self.eye], code):.4f}"
             else:
-                msg = process(self.mode, self.eye, code)
+                msg = self.vault.apply(self.uid, self.mode, self.eye, code)
             prefix = (
                 ("模拟动作完成" if self.demo else "动作完成")
                 if self.mode == "l"
@@ -520,7 +508,7 @@ class Window(QWidget):
             self.reset("请先录入此眼的模板")
         except ValueError as exc:
             self.reset(str(exc))
-        except (OSError, ImportError, KeyError):
+        except (OSError, ImportError, KeyError, sqlite3.Error):
             self.reset("模板操作失败，请检查 Windows 账户和文件权限")
 
     def tick(self):
@@ -546,9 +534,22 @@ class Window(QWidget):
             self.reset("未保存本轮数据")
             self.show_metrics(None)
             return
-        generation, view, sample, hint, gray = packet
+        generation, view, sample, hint, gray, latency = packet
         if generation != self.config[0][0]:
             return
+        if self.prefs["metrics"]:
+            if latency is None:
+                self.times.clear()
+                self.telemetry.setText("动作跟踪中")
+            else:
+                self.times.append((now, latency, sample is not None))
+                duration = now - self.times[0][0]
+                fps = (len(self.times) - 1) / duration if duration > 0 else 0
+                ms = sum(t[1] for t in self.times) / len(self.times)
+                good = sum(t[2] for t in self.times)
+                self.telemetry.setText(
+                    f"{fps:.1f} FPS   ·   {ms:.0f} ms   ·   质检 {good}/{len(self.times)}"
+                )
         h, w = view.shape[:2]
         image = QImage(view.data, w, h, view.strides[0], QImage.Format_BGR888)
         self.feed.setPixmap(
@@ -607,6 +608,8 @@ class Window(QWidget):
         self.timer.stop()
         self.worker.join(timeout=1)
         self.challenge = self.detector = self.anchor = None
+        if self.owns_vault:
+            self.vault.db.close()
         self.refs.clear()
         self.samples.clear()
         super().closeEvent(event)

@@ -1,37 +1,93 @@
-"""Portable launcher. Opening this screen never starts the camera."""
+"""Portable desktop. No camera starts until the operator selects live capture."""
 
+import sqlite3
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from camera import STYLE, Window, label, panel
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
     QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QMessageBox,
     QPushButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
+from vault import DEFAULT, DEFAULTS, ENGINES, SLOTS, Vault
+
+THEME = (
+    STYLE
+    + """
+QSpinBox,QComboBox {border:1px solid #31455d; padding:7px; border-radius:6px}
+QPushButton {min-height:18px;padding:8px 13px}
+QPushButton#danger {color:#ffac9f}
+QTabWidget::pane {border:0;border-top:1px solid #29374c}
+QTabBar::tab {background:#0b111b; padding:12px 22px;color:#99afc5; border-bottom:2px solid #0b111b}
+QTabBar::tab:selected {color:#70e8c7;border-bottom:2px solid #70e8c7;font-weight:600}
+QTableWidget {border:1px solid #223149;border-radius:8px;selection-background-color:#18473e; selection-color:#ddfff5}
+QHeaderView::section {background:#142337;color:#a9bfd4; border:0;padding:9px}
+QCheckBox {padding:5px; spacing:9px}
+QCheckBox::indicator {width:16px;height:16px;border:1px solid #607995;background:#132133;border-radius:5px}
+QCheckBox::indicator:checked {background:#67ebc4;border:3px solid #246452;width:12px;height:12px}
+"""
+)
+
+
+def button(text, callback, style=""):
+    b = QPushButton(text)
+    b.setObjectName(style)
+    b.clicked.connect(lambda: callback())
+    return b
+
+
+def table(headers):
+    widget = QTableWidget(0, len(headers))
+    widget.setHorizontalHeaderLabels(headers)
+    widget.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+    widget.verticalHeader().hide()
+    widget.setShowGrid(False)
+    widget.setSelectionBehavior(QAbstractItemView.SelectRows)
+    widget.setSelectionMode(QAbstractItemView.SingleSelection)
+    widget.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    return widget
+
+
+def fill(widget, rows):
+    widget.clearSelection()
+    widget.setRowCount(len(rows))
+    for i, row in enumerate(rows):
+        for j, text in enumerate(row):
+            cell = QTableWidgetItem(text)
+            cell.setTextAlignment(Qt.AlignCenter)
+            widget.setItem(i, j, cell)
 
 
 class Home(QWidget):
-    def __init__(self):
+    def __init__(self, vault=None):
         super().__init__()
-        self.window = None
-        self.setWindowTitle("Iris Check  •  v0.5")
-        self.setMinimumWidth(660)
-        self.setStyleSheet(
-            STYLE
-            + """
-        QSpinBox {border:1px solid #31455d; padding:6px; border-radius:6px}
-        QPushButton {min-height:24px}
-        """
+        self.vault = vault or (
+            Vault.local() if sys.platform == "win32" else Vault(None)
         )
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 26, 30, 24)
-        layout.setSpacing(20)
+        self.window = None
+        self.setWindowTitle("Iris Check  •  v0.6")
+        self.setMinimumWidth(780)
+        self.setStyleSheet(THEME)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(28, 22, 28, 18)
+        root.setSpacing(16)
         title = QHBoxLayout()
         icon = label("")
         icon.setPixmap(QApplication.windowIcon().pixmap(42, 42))
@@ -39,32 +95,66 @@ class Home(QWidget):
         title.addSpacing(8)
         title.addWidget(label("Iris Check", "title"))
         title.addStretch()
-        title.addWidget(label("●  离线运行    /    v0.5", "accent"))
-        layout.addLayout(title)
-        layout.addWidget(label("选择体验方式"))
+        title.addWidget(label("●  离线运行    /    v0.6", "accent"))
+        root.addLayout(title)
+        people = QHBoxLayout()
+        people.addWidget(label("当前用户  ", "muted"))
+        self.users = QComboBox()
+        people.addWidget(self.users, 1)
+        people.addWidget(button("新建", lambda: self.edit_user(False)))
+        people.addWidget(button("重命名", lambda: self.edit_user(True)))
+        self.remove = button("删除用户", self.delete_user, "danger")
+        people.addWidget(self.remove)
+        root.addLayout(people)
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs)
+        self.capture_page()
+        self.storage_page()
+        self.history_page()
+        self.settings_page()
+        self.status = label("", "muted")
+        root.addWidget(self.status)
+        self.users.currentIndexChanged.connect(self.refresh)
+        self.tabs.currentChanged.connect(self.refresh)
+        self.reload(DEFAULT)
+        self.load_settings(self.vault.settings())
+
+    @property
+    def uid(self):
+        return self.users.currentData()
+
+    def page(self, title):
+        page = QWidget()
+        self.tabs.addTab(page, title)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 16, 0, 0)
+        layout.setSpacing(12)
+        return layout
+
+    def capture_page(self):
+        layout = self.page("采集与比对")
         cards = QHBoxLayout()
-        cards.setSpacing(16)
-        self.demo_button = QPushButton("开始演示")
-        self.demo_button.setObjectName("primary")
-        self.real_button = QPushButton("使用摄像头")
+        cards.setSpacing(14)
+        self.demo_button = button("开始演示", lambda: self.open_mode(True), "primary")
+        self.real_button = button("使用摄像头", lambda: self.open_mode(False))
+        self.real_button.setEnabled(sys.platform == "win32")
         self.index = QSpinBox()
         self.index.setRange(0, 15)
         self.index.setAccessibleName("摄像头编号")
-        self.index.setToolTip("默认设备为 0。外接设备可尝试 1 或 2。")
         for demo in (True, False):
             box, col = panel()
-            col.addWidget(label("合成眼图" if demo else "本机采集", "accent"))
+            col.addWidget(label("合成演示" if demo else "本机采集", "accent"))
             col.addWidget(
                 label(
-                    "自动模拟四步随机动作。\n不使用摄像头，关闭后清除模板。"
+                    "自动模拟四步动作，不启动摄像头。\n关闭后清空演示模板，不记入历史。"
                     if demo
-                    else "只采集本人或获授权的眼图。\n加密模板保存在当前用户目录。",
+                    else "仅采集本人或取得授权的眼图。\n模板使用当前 Windows 账户加密。",
                     "muted",
                 )
             )
             col.addStretch()
             if demo:
-                col.addWidget(label("建议首次使用先试此模式", "muted"))
+                col.addWidget(label("首次使用建议先体验演示", "muted"))
                 col.addWidget(self.demo_button)
             else:
                 row = QHBoxLayout()
@@ -74,9 +164,11 @@ class Home(QWidget):
                 col.addLayout(row)
                 col.addWidget(self.real_button)
             cards.addWidget(box, 1)
-        layout.addLayout(cards)
+        layout.addLayout(cards, 1)
         layout.addWidget(
-            label("E  录入      C  普通比对      L  动作比对      Esc  取消或返回")
+            label(
+                "E   录入       C   普通比对       L   动作比对       Esc   取消或返回"
+            )
         )
         layout.addWidget(
             label(
@@ -84,25 +176,235 @@ class Home(QWidget):
                 "muted",
             )
         )
-        self.demo_button.clicked.connect(lambda: self.open_mode(True))
-        self.real_button.clicked.connect(lambda: self.open_mode(False))
+
+    def storage_page(self):
+        layout = self.page("模板管理")
+        self.templates = table(["引擎与眼别", "状态", "操作"])
+        self.templates.verticalHeader().setDefaultSectionSize(38)
+        self.templates.setMinimumHeight(275)
+        layout.addWidget(self.templates)
+        layout.addWidget(
+            label(
+                "默认用户沿用旧版模板。撤销后须重新录入，已有历史可在比对历史页单独清空。",
+                "muted",
+            )
+        )
+
+    def history_page(self):
+        layout = self.page("比对历史")
+        self.log = table(["本机时间", "方式", "模板", "汉明距离"])
+        layout.addWidget(self.log)
+        row = QHBoxLayout()
+        self.log_info = label("", "muted")
+        row.addWidget(self.log_info)
+        row.addStretch()
+        self.clear_log = button("清空当前用户历史", self.clear, "danger")
+        row.addWidget(self.clear_log)
+        layout.addLayout(row)
+
+    def settings_page(self):
+        layout = self.page("设置中心")
+        form = QFormLayout()
+        form.setVerticalSpacing(14)
+        self.engine = QComboBox()
+        self.engine.addItems(ENGINES)
+        self.eye = QComboBox()
+        self.eye.addItems(["本人左眼", "本人右眼"])
+        self.default_camera = QSpinBox()
+        self.default_camera.setRange(0, 15)
+        self.metrics = QCheckBox("显示预览帧率、平均处理耗时及质检通过帧数")
+        self.history = QCheckBox("保存实拍比对历史，每人最近 100 条（默认关闭）")
+        for title, widget in [
+            ("默认模式", self.engine),
+            ("默认眼别", self.eye),
+            ("默认设备编号", self.default_camera),
+            ("性能监控", self.metrics),
+            ("历史记录", self.history),
+        ]:
+            form.addRow(title + "    ", widget)
+        layout.addLayout(form)
+        layout.addWidget(
+            label(
+                "设置对当前 Windows 账户下的所有档案生效。关闭记录后保留已有历史，需另行清空。",
+                "muted",
+            )
+        )
+        layout.addStretch()
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(button("填入默认值", lambda: self.load_settings(DEFAULTS)))
+        row.addWidget(button("保存设置", self.save, "primary"))
+        layout.addLayout(row)
+
+    def load_settings(self, values):
+        self.default_camera.setValue(values["camera"])
+        self.engine.setCurrentIndex(values["engine"])
+        self.eye.setCurrentIndex(values["eye"])
+        self.metrics.setChecked(bool(values["metrics"]))
+        self.history.setChecked(bool(values["history"]))
+        self.index.setValue(self.vault.settings()["camera"])
+
+    def save(self):
+        def write():
+            self.vault.configure(
+                {
+                    "camera": self.default_camera.value(),
+                    "engine": self.engine.currentIndex(),
+                    "eye": self.eye.currentIndex(),
+                    "metrics": int(self.metrics.isChecked()),
+                    "history": int(self.history.isChecked()),
+                }
+            )
+            self.index.setValue(self.default_camera.value())
+            self.status.setText("设置已保存，下次进入采集窗口时生效。")
+
+        self.guard(write)
+
+    def guard(self, callback):
+        try:
+            callback()
+        except ValueError as exc:
+            QMessageBox.warning(self, "操作未完成", str(exc))
+        except (OSError, sqlite3.Error, ImportError, KeyError):
+            QMessageBox.warning(
+                self, "操作未完成", "无法访问本机数据，请检查当前账户和目录权限。"
+            )
+
+    def reload(self, uid):
+        self.users.blockSignals(True)
+        self.users.clear()
+        for key, name in self.vault.profiles().items():
+            self.users.addItem(name, key)
+        self.users.setCurrentIndex(max(0, self.users.findData(uid)))
+        self.users.blockSignals(False)
+        self.refresh()
+
+    def refresh(self, *_):
+        self.guard(self.render)
+
+    def render(self):
+        uid = self.uid
+        self.remove.setEnabled(uid != DEFAULT)
+        self.log.setRowCount(0)
+        self.templates.setRowCount(0)
+        self.clear_log.setEnabled(False)
+        self.log_info.setText("")
+        slots = self.vault.slots(uid)
+        enabled = self.vault.settings()["history"]
+        self.status.setText(
+            f"已录入 {len(slots)} / 6 个模板     ·     历史记录{'已开启' if enabled else '已关闭'}     ·     档案共用当前 Windows 账户"
+        )
+        if self.tabs.currentIndex() == 1:
+            fill(
+                self.templates,
+                [
+                    (label, "已录入" if slot in slots else "未录入", "")
+                    for slot, label in SLOTS.items()
+                ],
+            )
+            for i, slot in enumerate(SLOTS):
+                if slot in slots:
+                    self.templates.setCellWidget(
+                        i,
+                        2,
+                        button("撤销模板", lambda s=slot: self.revoke(s), "danger"),
+                    )
+        elif self.tabs.currentIndex() == 2:
+            self.clear_log.setEnabled(True)
+            rows = self.vault.history(uid)
+            fill(
+                self.log,
+                [
+                    (
+                        datetime.fromisoformat(t)
+                        .astimezone()
+                        .strftime("%Y-%m-%d %H:%M:%S"),
+                        "动作比对" if m == "l" else "普通比对",
+                        SLOTS[s],
+                        f"{d:.4f}",
+                    )
+                    for t, m, s, d in rows
+                ],
+            )
+            self.log_info.setText(
+                f"共 {len(rows)} 条完成的实拍比对。距离越小，纹理越近。"
+                if rows
+                else "暂无历史。可在设置中心开启记录。"
+            )
+            self.clear_log.setEnabled(bool(rows))
+
+    def edit_user(self, rename):
+        text, ok = QInputDialog.getText(
+            self,
+            "重命名" if rename else "新建用户",
+            "本地昵称（建议使用代号）",
+            text=self.users.currentText() if rename else "",
+        )
+        if ok:
+            self.guard(
+                lambda: self.reload(
+                    self.vault.save_profile(text, self.uid if rename else None)
+                )
+            )
+
+    def confirm(self, question, callback):
+        result = QMessageBox.question(
+            self,
+            "确认操作",
+            f"用户「{self.users.currentText()}」\n{question}\n此操作无法撤销。",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if result == QMessageBox.Yes:
+            self.guard(callback)
+
+    def delete_user(self):
+        def remove():
+            self.vault.remove_profile(self.uid)
+            self.reload(DEFAULT)
+
+        self.confirm("删除此用户、全部模板及比对历史？", remove)
+
+    def revoke(self, slot):
+        def revoke():
+            self.vault.revoke(self.uid, slot)
+            self.refresh()
+
+        self.confirm(f"撤销「{SLOTS[slot]}」模板？", revoke)
+
+    def clear(self):
+        def clear():
+            self.vault.clear_history(self.uid)
+            self.refresh()
+
+        self.confirm("清空此用户的全部比对历史？", clear)
 
     def open_mode(self, demo):
         if self.window is not None:
             return
-        self.window = Window(demo=demo, index=self.index.value())
-        self.window.setAttribute(Qt.WA_DeleteOnClose)
-        self.window.destroyed.connect(self.restore)
-        self.window.show()
-        self.hide()
+
+        def launch():
+            self.window = Window(
+                demo=demo,
+                index=self.index.value(),
+                vault=self.vault,
+                uid=self.uid,
+                settings=self.vault.settings(),
+            )
+            self.window.setAttribute(Qt.WA_DeleteOnClose)
+            self.window.destroyed.connect(self.restore)
+            self.window.show()
+            self.hide()
+
+        self.guard(launch)
 
     def restore(self):
         self.window = None
+        self.refresh()
         self.show()
 
     def closeEvent(self, event):
-        if self.window is not None:
-            self.window.close()
+        self.vault.db.close()
         QApplication.quit()
         super().closeEvent(event)
 
@@ -117,7 +419,15 @@ def main():
     if not icon.exists():
         icon = root / "windows" / "portable" / "IrisCheck.ico"
     app.setWindowIcon(QIcon(str(icon)))
-    home = Home()
+    try:
+        home = Home()
+    except (OSError, sqlite3.Error, KeyError):
+        QMessageBox.critical(
+            None,
+            "数据目录不可用",
+            "无法打开本机档案。请检查当前账户的数据目录权限和数据库状态。",
+        )
+        return 22
     home.show()
     return app.exec()
 

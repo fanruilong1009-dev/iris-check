@@ -1,6 +1,6 @@
 # Windows x64 便携版
 
-最终用户只需要 IrisCheck-0.5.0-win-x64.zip。完整解压至较短的本机路径，例如 D:\Apps，保持 IrisCheck.exe 及其同级目录在一起。安装包不含真实虹膜图及用户模板。程序不注册服务、不请求管理员权限、不更改登录选项。无代码签名，部署前请核对归档的 SHA-256。遇到安全策略拦截时请联系管理员。
+最终用户只需要 IrisCheck-0.6.0-win-x64.zip。完整解压至较短的本机路径，例如 D:\Apps，保持 IrisCheck.exe 及其同级目录在一起。安装包不含真实虹膜图及用户模板。程序不注册服务、不请求管理员权限、不更改登录选项。无代码签名，部署前请核对归档的 SHA-256。遇到安全策略拦截时请联系管理员。
 
 ## 构建
 
@@ -20,6 +20,7 @@ fetch.py 从 python.org 和 PyPI 获取固定版本，build.py 在解包前再�
 ```powershell
 (Start-Process -FilePath .\IrisCheck.exe -ArgumentList '--self-test' -Wait -PassThru).ExitCode
 .\runtime\python.exe -IB -X utf8 .\scripts\test_device.py -v
+.\runtime\python.exe -IB -X utf8 .\scripts\test_vault.py -v
 ```
 
 需要详细的演示诊断时可运行 ` .\runtime\python.exe -IB -X utf8 .\scripts\test_desktop.py `。测试版在 Linux 离屏环境和 Wine 10 的 Windows x64 运行环境做过模拟验证，Wine 测试机加装了微软 UCRT。原生 Windows 10/11 的真实摄像头、显示缩放、系统权限以及不同用户的 DPAPI 隔离仍需实机验证。

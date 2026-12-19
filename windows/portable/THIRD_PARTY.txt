@@ -1,4 +1,4 @@
-Iris Check 0.5.0 | Third-party notices
+Iris Check 0.6.0 | Third-party notices
 
 Python 3.12.10 is distributed under the PSF license in LICENSE.txt.
 deps.sha256 identifies the original interpreter archive and all binary wheels.
