@@ -6,9 +6,21 @@
 
 ## 下载
 
-[Windows x64 安装包、便携 ZIP 和校验文件](https://github.com/fanruilong1009-dev/iris-check/releases) · [中文使用指南](docs/guide.md) · [Skill 安装与使用](SKILL.md)
+[下载 RC1 源码 ZIP](https://github.com/fanruilong1009-dev/iris-check/archive/refs/tags/v1.0.0-rc.1.zip) · [中文使用指南](docs/guide.md) · [Skill 安装与使用](SKILL.md)
 
-## 快速开始
+本次 GitHub 预发布提供源码、Skill、离线模型及构建脚本。预编译 MSI 和便携 ZIP 暂未附上。可参考 [构建说明](windows/portable/README.md) 自行打包。
+
+## 从源码运行
+
+在 Windows x64 上安装 Python 3.12，完整解压源码，在含 SKILL.md 的项目目录打开 PowerShell。
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-camera.txt
+.\.venv\Scripts\python.exe scripts\desktop.py
+```
+
+## 使用已构建的 Windows 客户端
 
 支持 Windows 10/11 x64。选择当前用户安装版 **IrisCheck-1.0.0-rc.1-win-x64.msi** 或便携 ZIP。程序未签名，安装前请核对来源与 SHA256SUMS.txt。详见 [完整指南](docs/guide.md) 和 [候选版说明](RELEASE-v1.0.0-rc.1.md)。
 
@@ -47,7 +59,7 @@
 
 ## Windows 10 / 11 x64 便携客户端
 
-下载 IrisCheck-1.0.0-rc.1-win-x64.zip，完整解压后双击 **IrisCheck.exe**。无需另装 Python 或在线下载模型。点击“开始演示”后按 E 录入，再按 L 体验动作挑战。演示不访问摄像头。关闭采集窗口返回首页，选择设备编号后点“使用摄像头”进行实拍。关闭首页退出程序。
+若已有 IrisCheck-1.0.0-rc.1-win-x64.zip，完整解压后双击 **IrisCheck.exe**。无需另装 Python 或在线下载模型。点击“开始演示”后按 E 录入，再按 L 体验动作挑战。演示不访问摄像头。关闭采集窗口返回首页，选择设备编号后点“使用摄像头”进行实拍。关闭首页退出程序。
 
 便携版未签名，请核对随附校验值。源码包不含 EXE。参见 [构建与自检](windows/portable/README.md)。
 

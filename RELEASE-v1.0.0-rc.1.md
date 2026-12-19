@@ -1,18 +1,12 @@
 # Iris Check 1.0 RC1 · Windows x64 发布候选版
 
-这次更新提供 MSI 安装包、设备诊断和采集中断恢复。适合在 Windows 10/11 x64 上测试普通摄像头的近距离取景和虹膜纹理比对。程序仅供实验，不能用于 Windows 登录或锁屏解锁。
+这次更新包含 MSI 构建脚本、设备诊断和采集中断恢复。适合在 Windows 10/11 x64 上测试普通摄像头的近距离取景和虹膜纹理比对。程序仅供实验，不能用于 Windows 登录或锁屏解锁。
 
-## 选择下载文件
+## 下载和启动
 
-|文件|用途|
-|---|---|
-|IrisCheck-1.0.0-rc.1-win-x64.msi|安装到当前用户目录，并创建开始菜单快捷方式|
-|IrisCheck-1.0.0-rc.1-win-x64.zip|完整解压后运行 IrisCheck.exe，无需安装|
-|iris-check-v1.0.0-rc.1-source.zip|完整源码、Skill、离线模型、构建和测试脚本|
-|Guide-zh.md|安装、采集、评测、隐私与故障恢复指南|
-|SHA256SUMS.txt|安装包、便携包、源码包和使用指南的 SHA-256|
+本次预发布提供源码、Skill、离线模型及测试脚本。请在下方选择 **Source code (zip)**，完整解压后按照 README 的“从源码运行”启动。此处暂未提供预编译的 MSI 或便携版附件。
 
-安装包和 EXE 尚未签名。请从可信来源下载并用 PowerShell 的 Get-FileHash 核对 SHA-256。遇到组织策略拦截时请联系管理员。
+[中文使用指南](https://github.com/fanruilong1009-dev/iris-check/blob/v1.0.0-rc.1/docs/guide.md) · [Windows 构建说明](https://github.com/fanruilong1009-dev/iris-check/blob/v1.0.0-rc.1/windows/portable/README.md) · [Skill 说明](https://github.com/fanruilong1009-dev/iris-check/blob/v1.0.0-rc.1/SKILL.md)
 
 ## 新功能
 
