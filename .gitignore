@@ -10,3 +10,4 @@ __pycache__/
 .venv-camera/
 .ruff_cache/
 !docs/demo.png
+*.csv

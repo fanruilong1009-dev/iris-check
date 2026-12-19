@@ -5,7 +5,7 @@ set "PY=.venv-camera\Scripts\python.exe"
 if not exist "%PY%" (
   py -3.12 -m venv .venv-camera || goto failed
 )
-"%PY%" -c "import cv2,win32crypt,scipy,cryptography,PIL,PySide6.QtWidgets" 2>nul
+"%PY%" -c "import cv2,win32crypt,scipy,cryptography,PIL,PySide6.QtWidgets,onnxruntime" 2>nul
 if errorlevel 1 (
   "%PY%" -m pip install -r requirements-camera.txt || goto failed
 )

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from scan import FRAMES, analyze, fuse
+from scan import FRAMES, TOP, analyze, fuse
 
 STYLE = """
 QWidget {background:#0b111b;color:#e7eef9;font-size:14px}
@@ -80,7 +80,20 @@ def preview(frame, sample, auto):
     h, w = frame.shape[:2]
     scale = min(960 / w, 540 / h)
     view = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    if sample:
+    if sample and sample.overlay is not None:
+        left, top, mask = sample.overlay
+        x, y = round(left * scale), round(top * scale)
+        roi = view[
+            y : round((top + mask.shape[0]) * scale),
+            x : round((left + mask.shape[1]) * scale),
+        ]
+        active = cv2.resize(
+            mask.astype(np.uint8), roi.shape[1::-1], interpolation=cv2.INTER_NEAREST
+        )
+        roi[active > 0] = roi[active > 0] * 0.70 + np.array([190, 245, 80]) * 0.30
+        contours, _ = cv2.findContours(active, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(roi, contours, -1, (195, 235, 106), 1, cv2.LINE_AA)
+    elif sample:
         center = round(sample.x * scale), round(sample.y * scale)
         for r in (sample.radius, sample.pupil):
             cv2.circle(view, center, round(r * scale), (195, 235, 106), 2, cv2.LINE_AA)
@@ -97,6 +110,7 @@ def preview(frame, sample, auto):
 
 def stream(demo, index, stop, config, out):
     cap = None
+    model = None
     try:
         if demo:
             from demo import eye, motion
@@ -112,7 +126,8 @@ def stream(demo, index, stop, config, out):
                 stop.wait(0.008)
                 continue
             started = time.monotonic()
-            generation, auto = config[0]
+            generation, tracking = config[0]
+            ai = tracking == 2
             if demo:
                 frame = motion(base, i)
             else:
@@ -121,12 +136,29 @@ def stream(demo, index, stop, config, out):
                     out.put("无法读取画面，请检查摄像头权限和占用情况")
                     return
             try:
-                sample = analyze(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), auto)
-                hint = "已定位虹膜边界，请保持稳定"
+                if ai and model is None:
+                    from segment import Segmenter
+
+                    try:
+                        model = Segmenter()
+                    except (OSError, ValueError, ImportError, RuntimeError) as exc:
+                        raise ValueError(
+                            "模型不可用，请检查文件和依赖或切回经典模式"
+                        ) from exc
+                sample = analyze(
+                    cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY),
+                    tracking == 0,
+                    model if ai else None,
+                )
+                hint = (
+                    "绿色为 AI 可用区域，请保持单眼居中"
+                    if ai
+                    else "已定位虹膜边界，请保持稳定"
+                )
             except ValueError as exc:
                 sample = None
                 hint = str(exc)
-            out.put((generation, preview(frame, sample, auto), sample, hint))
+            out.put((generation, preview(frame, sample, tracking == 0), sample, hint))
             i += 1
             stop.wait(max(0, 0.08 - (time.monotonic() - started)))
     except (cv2.error, OSError, RuntimeError, ImportError, ValueError) as exc:
@@ -170,15 +202,16 @@ class Window(QWidget):
         self.count = 0
         self.stop = Event()
         self.out = Queue(1)
-        self.config = [(0, True)]
-        self.setWindowTitle("Iris Check  •  v0.2")
+        self.config = [(0, 0)]
+        self.frames = FRAMES
+        self.setWindowTitle("Iris Check  •  v0.3")
         self.setStyleSheet(STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(16)
         top = QHBoxLayout()
         top.addWidget(label("Iris Check", "title"))
-        top.addWidget(label("   /   虹膜采集实验室     v0.2", "muted"))
+        top.addWidget(label("   /   虹膜采集实验室     v0.3", "muted"))
         top.addStretch()
         top.addWidget(
             label(
@@ -198,7 +231,9 @@ class Window(QWidget):
         header.addWidget(label("镜像预览"))
         header.addStretch()
         self.tracking = QComboBox()
-        self.tracking.addItems(["自动定位", "手动居中"])
+        self.tracking.addItems(
+            ["经典 · 自动定位", "经典 · 手动居中", "AI 分割 · 单眼居中"]
+        )
         header.addWidget(self.tracking)
         col.addLayout(header)
         self.feed = label("正在准备画面…", "feed")
@@ -287,11 +322,17 @@ class Window(QWidget):
         self.cancel.setEnabled(not idle)
 
     def invalidate(self):
-        self.config[0] = (self.config[0][0] + 1, self.tracking.currentIndex() == 0)
+        self.config[0] = (self.config[0][0] + 1, self.tracking.currentIndex())
 
     def change(self, *_):
         self.invalidate()
-        self.reset("已切换，请确认眼别和取景位置")
+        self.frames = TOP if self.tracking.currentIndex() == 2 else FRAMES
+        self.progress.setMaximum(self.frames)
+        self.ready = False
+        self.show_metrics(None)
+        self.feed.setText("正在更新画面…")
+        self.hint.setText("请将一只眼睛置于中央")
+        self.reset(f"每轮 {self.frames} 帧   ·   请确认眼别和取景位置")
 
     def start(self, mode):
         if self.mode or not self.ready:
@@ -299,6 +340,8 @@ class Window(QWidget):
         self.invalidate()
         self.mode = mode
         self.eye = ("l", "r")[self.group.checkedId()]
+        if self.tracking.currentIndex() == 2:
+            self.eye = "ai-" + self.eye
         self.progress.setValue(0)
         self.result.setText("准备采集…")
         self.controls()
@@ -325,7 +368,7 @@ class Window(QWidget):
             else:
                 msg = process(self.mode, self.eye, code)
             self.reset(f"{msg}    ·    融合 {n} 帧")
-            self.progress.setValue(FRAMES)
+            self.progress.setValue(self.frames)
         except FileExistsError:
             self.reset("该眼已有模板，已阻止覆盖")
         except FileNotFoundError:
@@ -366,12 +409,13 @@ class Window(QWidget):
         if self.mode:
             self.count += 1
             if sample is not None:
+                sample.overlay = None
                 self.samples.append(sample)
             self.progress.setValue(self.count)
             self.result.setText(
-                f"采集中   {self.count} / {FRAMES}     ·     通过质检 {len(self.samples)} 帧"
+                f"采集中   {self.count} / {self.frames}     ·     通过质检 {len(self.samples)} 帧"
             )
-            if self.count == FRAMES:
+            if self.count == self.frames:
                 self.finish()
 
     def show_metrics(self, sample):

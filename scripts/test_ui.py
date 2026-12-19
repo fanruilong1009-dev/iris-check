@@ -7,13 +7,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from camera import QApplication, Window
 
 
-def test():
+def test(ai=False):
     app = QApplication.instance() or QApplication([])
     window = Window(demo=True)
     window.show()
 
     def until(condition):
-        end = time.monotonic() + 15
+        end = time.monotonic() + 60
         while not condition():
             app.processEvents()
             time.sleep(0.01)
@@ -21,13 +21,17 @@ def test():
 
     try:
         until(lambda: window.ready)
+        if ai:
+            window.tracking.setCurrentIndex(2)
+            until(lambda: window.ready)
+            assert window.frames == 7
         window.compare.click()
         until(lambda: window.count > 1)
         window.cancel.click()
         assert not window.samples and not window.refs
         window.enroll.click()
         until(lambda: window.mode is None)
-        assert "l" in window.refs, window.result.text()
+        assert ("ai-l" if ai else "l") in window.refs, window.result.text()
         window.compare.click()
         until(lambda: window.mode is None)
         print(window.result.text())
@@ -41,4 +45,4 @@ def test():
 
 
 if __name__ == "__main__":
-    test()
+    test(ai=os.environ.get("IRIS_TEST_AI") == "1")

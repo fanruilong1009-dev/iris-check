@@ -19,7 +19,7 @@ class DeviceTests(unittest.TestCase):
         device = factory.return_value
         device.read.side_effect = [(True, eye()), (False, None)]
         output = Queue()
-        stream(False, 0, Event(), [(2, True)], output)
+        stream(False, 0, Event(), [(2, 0)], output)
         generation, view, sample, _ = output.get_nowait()
         self.assertEqual(generation, 2)
         self.assertIsNotNone(sample)

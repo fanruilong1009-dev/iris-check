@@ -23,6 +23,7 @@ class Sample:
     texture: int
     coverage: int
     exposure: int
+    overlay: tuple | None = None
 
     @property
     def score(self):
@@ -62,8 +63,15 @@ def locations(gray):
             break
 
 
-def analyze(gray, auto=True):
+def analyze(gray, auto=True, segmenter=None):
     h, w = gray.shape
+    if segmenter is not None:
+        from segment import extract_ai
+
+        x0, y0 = max(0, (w - 960) // 2), max(0, (h - 720) // 2)
+        crop = gray[y0 : h - y0, x0 : w - x0]
+        code, info = extract_ai(crop, segmenter)
+        return make_sample(crop, x0, y0, code, info)
     options = list(locations(gray)) if auto else []
     if not options:
         options = [(w // 2, h // 2, 200)]
@@ -76,24 +84,32 @@ def analyze(gray, auto=True):
         except ValueError as exc:
             reason = reason or str(exc)
             continue
-        x, y = info["center_px"]
-        r = info["radius_px"]
-        # Measure clipping in the annulus, excluding the naturally dark pupil.
-        yy, xx = np.ogrid[: 2 * half, : 2 * half]
-        d2 = (xx - x) ** 2 + (yy - y) ** 2
-        region = crop[(d2 < r * r) & (d2 > (info["pupil_px"] + 4) ** 2)]
-        exposure = np.mean((region >= 30) & (region <= 235))
-        return Sample(
-            code,
-            cx - half + x,
-            cy - half + y,
-            r,
-            info["pupil_px"],
-            round(min(100, info["detail"] * 100 / 16)),
-            round(info["usable_columns"] * 100 / int(SIDE.sum())),
-            round(exposure * 100),
-        )
+        return make_sample(crop, cx - half, cy - half, code, info)
     raise ValueError(reason or "请将单眼靠近镜头")
+
+
+def make_sample(crop, x0, y0, code, info):
+    x, y = info["center_px"]
+    r = info["radius_px"]
+    mask = info.get("mask")
+    overlay = None
+    if mask is not None:
+        overlay = (x0, y0, mask)
+    yy, xx = np.ogrid[: crop.shape[0], : crop.shape[1]]
+    d2 = (xx - x) ** 2 + (yy - y) ** 2
+    region = crop[(d2 < r * r) & (d2 > (info["pupil_px"] + 4) ** 2)]
+    exposure = np.mean((region >= 30) & (region <= 235))
+    return Sample(
+        code,
+        x0 + x,
+        y0 + y,
+        r,
+        info["pupil_px"],
+        round(min(100, info["detail"] * 100 / 16)),
+        round(info["usable_columns"] * 100 / int(SIDE.sum())),
+        round(exposure * 100),
+        overlay,
+    )
 
 
 def fuse(samples):

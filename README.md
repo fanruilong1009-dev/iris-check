@@ -1,4 +1,4 @@
-# Iris Check v0.2 · 实验版
+# Iris Check v0.3 · 实验版
 
 普通笔记本摄像头能拍清虹膜吗？这个本地实验把图片质检、Windows 设备检查和摄像头采集整合进一个可安装的 [Skill](SKILL.md)。
 
@@ -9,13 +9,21 @@
 ## Windows 快速体验
 
 1. 安装 64 位 Python 3.12 和 py 启动器。将项目 ZIP 解压至可写目录，首次启动需联网安装依赖。
-2. 先双击 `windows/Demo.cmd`。点“录入”，等进度条走完，再点“比对”。演示只使用程序生成的眼图，不打开摄像头，模板随窗口关闭而清除。
-3. 需要实拍时关闭演示，双击 `windows/Camera.cmd`。选择本人左眼或右眼，让画面里只出现一只眼，确认两道绿色圆环分别贴合瞳孔和虹膜边界。自动定位不准时选“手动居中”。
+2. 先双击 `windows/Demo.cmd`。在预览右上角选择“AI 分割 · 单眼居中”，点“录入”，等进度条走完，再点“比对”。演示只使用程序生成的眼图，不打开摄像头，模板随窗口关闭而清除。
+3. 需要实拍时关闭演示，双击 `windows/Camera.cmd`。选择本人左眼或右眼，让画面里只出现一只眼，经典模式检查两道绿色圆环，AI 模式检查绿色区域是否覆盖虹膜。自动定位不准时选“手动居中”。
 4. 按 E 录入，移开再重新对准同一只眼，按 C 比对。采集中按 Esc 取消，空闲时按 Esc 退出。
 
 实拍模板由当前 Windows 用户的 DPAPI 保护。见 [设备检查、隐私及常见问题](windows/README.md)。不需要摄像头时也可以在 Linux 或 macOS 虚拟环境内安装 `requirements-camera.txt`，运行 `python scripts/camera.py --demo`。
 
-## v0.2 如何选择和融合画面
+## v0.3 本地 AI 分割
+
+自带 [Open Iris 预训练模型](models/README.md)，无需另行下载权重。默认仍采用经典算法。选择 AI 时，将一只眼放在画面中央，程序取中央最多 960×720 像素，经 ONNX Runtime 在 CPU 上推理。绿色叠层显示排除瞳孔、睫毛及极暗极亮像素后的候选虹膜区域，实际编码会继续筛选两侧可用角度。AI 每轮分析 7 帧，至少需要 3 帧一致。切换算法后需分别录入。
+
+在 7 张公开可见光照片的粗标注上，平均 IoU 为 0.861，单张分割耗时中位数为 690 毫秒。模型主要使用红外图训练，普通高清摄像头可能较慢或定位失败。详见 [实验报告与本地验证方法](docs/evaluation.md)。
+
+安装 requirements-camera.txt 后，可运行 `python scripts/iris.py quality eye.png --engine ai`。录入和比对也需指定相同的引擎和独立的模板路径。
+
+## 经典模式如何选择和融合画面
 
 - **定位** 先缩小画面搜索深色、近圆的候选区域，再回到原始像素检查瞳孔和虹膜外缘。最多检查三个位置，选用第一个通过质检的区域。眼别由用户指定。没有候选时回到中央取景。
 - **质检** 虹膜直径至少 160 像素。按纹理对比度、两侧有效角度占比和虹膜环带内灰度处于 30 至 235 的像素比例评分，权重依次为 45%、35%、20%。分数只用于本次选帧，低质画面显示重拍提示。
@@ -41,6 +49,7 @@ python scripts/iris.py quality eye.png
 ```sh
 python -m pip install -r requirements-camera.txt
 python scripts/test_scan.py
+python scripts/test_ai.py
 python scripts/test_device.py
 python scripts/test_ui.py
 ```

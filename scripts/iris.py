@@ -20,12 +20,22 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def extract(path):
+def read_gray(path):
     with Image.open(path, formats=["PNG", "JPEG"]) as im:
         require(im.width * im.height <= 12000000 and im.n_frames == 1, "图片过大或多帧")
         im = ImageOps.exif_transpose(im).convert("L")
         im.thumbnail((800, 600))
-        a = np.asarray(im, dtype=np.float32)
+        return np.asarray(im, dtype=np.uint8)
+
+
+def extract(path, engine="classic"):
+    a = read_gray(path)
+    if engine == "ai":
+        from segment import Segmenter, extract_ai
+
+        code, info = extract_ai(a, Segmenter())
+        info.pop("mask")
+        return code, info
     return extract_gray(a)
 
 
@@ -68,6 +78,10 @@ def extract_gray(a):
     )
     strip = sample(a, np.linspace(p + 5, r - 6, 48)[:, None])
     valid = SIDE & (edges[k] > 7) & (strip.min(0) > low + 8) & (strip.max(0) < 245)
+    return encode(strip, valid, x, y, p, r)
+
+
+def encode(strip, valid, x, y, p, r):
     valid = nd.minimum_filter1d(valid, 9, mode="wrap")
     require(valid.sum() >= 150, "遮挡或反光过多")
     detail = strip - nd.gaussian_filter1d(strip, 4, axis=1, mode="wrap")
@@ -116,8 +130,10 @@ def run():
     parser.add_argument("photo")
     parser.add_argument("--eye", choices=["left", "right"])
     parser.add_argument("--vault", type=Path)
+    parser.add_argument("--engine", choices=["classic", "ai"], default="classic")
     args = parser.parse_args()
-    code, info = extract(args.photo)
+    code, info = extract(args.photo, args.engine)
+    info["engine"] = args.engine
     if args.action == "quality":
         return info
     path = args.vault
@@ -125,7 +141,8 @@ def run():
     key = bytes.fromhex(os.environ.pop("IRIS_KEY", ""))
     require(len(key) == 32, "需要独立的 32 字节 IRIS_KEY")
     cipher = AESGCM(key)
-    aad = ("iris-v1/" + args.eye).encode()
+    prefix = "iris-ai-v1/" if args.engine == "ai" else "iris-v1/"
+    aad = (prefix + args.eye).encode()
     if args.action == "enroll":
         nonce = os.urandom(12)
         blob = nonce + cipher.encrypt(nonce, np.packbits(code).tobytes(), aad)
@@ -149,6 +166,8 @@ if __name__ == "__main__":
         OSError,
         ValueError,
         InvalidTag,
+        ImportError,
+        RuntimeError,
         Image.DecompressionBombError,
         SyntaxError,
     ) as exc:
