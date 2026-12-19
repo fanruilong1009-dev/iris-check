@@ -101,6 +101,7 @@ def assemble(cache, app, zig):
         "optics",
         "segment",
         "desktop",
+        "diagnostics",
         "accuracy",
         "evaluate",
         "vault",
@@ -120,6 +121,7 @@ def assemble(cache, app, zig):
     ):
         shutil.copy2(HERE / name, app / "runtime")
     shutil.copy2(HERE / "使用说明.txt", app)
+    shutil.copy2(ROOT / "docs" / "guide.md", app / "Guide-zh.md")
     subprocess.run(
         [
             zig,
@@ -163,4 +165,4 @@ if __name__ == "__main__":
     if app.exists():
         p.error("Choose a fresh output directory")
     assemble(args.cache, app, args.zig)
-    archive(app, app.parent / "IrisCheck-0.9.0-win-x64.zip")
+    archive(app, app.parent / "IrisCheck-1.0.0-rc.1-win-x64.zip")

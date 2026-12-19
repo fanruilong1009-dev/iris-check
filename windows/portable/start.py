@@ -18,6 +18,7 @@ def run():
         os.environ.pop("HOME_SCREENSHOT", None)
         os.environ.pop("BENCH_SCREENSHOT", None)
         os.environ.pop("TRIALS_SCREENSHOT", None)
+        os.environ.pop("DIAG_SCREENSHOT", None)
         from test_desktop import test
 
         test()

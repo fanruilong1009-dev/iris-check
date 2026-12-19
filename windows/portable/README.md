@@ -1,6 +1,6 @@
-# Windows x64 便携版
+# Windows x64 安装版与便携版
 
-最终用户只需要 IrisCheck-0.9.0-win-x64.zip。完整解压至较短的本机路径，例如 D:\Apps，保持 IrisCheck.exe 及其同级目录在一起。安装包不含真实虹膜图及用户模板。程序不注册服务、不请求管理员权限、不更改登录选项。无代码签名，部署前请核对归档的 SHA-256。遇到安全策略拦截时请联系管理员。
+MSI 安装和故障恢复请先读 [用户指南](../../docs/guide.md)。使用便携版时只需要 IrisCheck-1.0.0-rc.1-win-x64.zip。完整解压至较短的本机路径，例如 D:\Apps，保持 IrisCheck.exe 及其同级目录在一起。安装包不含真实虹膜图及用户模板。程序不注册服务、不请求管理员权限、不更改登录选项。无代码签名，部署前请核对归档的 SHA-256。遇到安全策略拦截时请联系管理员。
 
 ## 构建
 
@@ -12,6 +12,16 @@ python windows/portable/build.py ../iris-cache ../iris-build
 ```
 
 fetch.py 从 python.org 和 PyPI 获取固定版本，build.py 在解包前再次核对 deps.sha256。使用全新输出目录。Zig 交叉编译 Unicode 图形启动器，模型与已筛选的 Windows 二进制依赖以独立文件随包分发。Python 的 ._pth 只加入相对于内置运行时的固定目录，忽略外部 PYTHONPATH。源代码和第三方组件说明保留在便携目录。
+
+## MSI 安装程序
+
+先按上文生成 ZIP，再用 Debian 13 的 wixl 0.106 生成当前用户的 Windows Installer 安装包。生成器按文件相对路径分配组件 ID，产品为 RC1 专用。MSI 数字版本为 1.0.0，发布标识为 1.0.0-rc.1。新版本打包时应更换产品标识并明确升级策略。请勿使用不同内容覆盖同一发布版本。
+
+```sh
+python windows/portable/installer.py ../iris-build/IrisCheck-1.0.0-rc.1-win-x64.zip ../iris-build/IrisCheck-1.0.0-rc.1-win-x64.msi
+```
+
+MSI 含内置 CAB，安装至当前用户的 Programs 目录，并注册开始菜单快捷方式。为适配安装包代码页，中文使用说明改名为 README-zh.txt。可在安装后用独立 Python 运行 `python windows/portable/verify.py 对应的便携ZIP 已安装程序目录`，逐个比对全部文件。该检查面向全新安装目录，不读档案目录。
 
 ## 验证
 

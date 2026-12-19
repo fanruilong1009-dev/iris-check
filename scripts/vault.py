@@ -70,6 +70,15 @@ class Vault:
         if root is not None:
             root.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(root / "profiles.sqlite3" if root else ":memory:")
+        try:
+            if self.db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+                raise sqlite3.DatabaseError("本地数据库完整性检查失败")
+            self.initialize()
+        except sqlite3.Error:
+            self.db.close()
+            raise
+
+    def initialize(self):
         self.db.executescript("""
         PRAGMA foreign_keys=ON;
         PRAGMA secure_delete=ON;

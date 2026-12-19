@@ -11,11 +11,38 @@ from unittest.mock import Mock, call, patch
 import cv2
 from camera import process, stream
 from demo import eye
+from diagnostics import compatibility, probe
 from optics import autofocus, open_camera
 from scan import analyze
 
 
 class DeviceTests(unittest.TestCase):
+    @patch("diagnostics.open_camera")
+    def test_probe(self, opening):
+        cap = Mock()
+        frame = eye()
+        opening.return_value = (cap, frame, "")
+        cap.get.return_value = 1
+        cap.read.return_value = (True, frame)
+        event = Event()
+        self.assertIn("960×540", probe(3, event))
+        opening.assert_called_once_with(3, event, False)
+        self.assertEqual(cap.read.call_count, 2)
+        cap.release.assert_called_once()
+        cap.read.return_value = (False, None)
+        self.assertIn("中断", probe(3, event))
+        self.assertEqual(cap.release.call_count, 2)
+
+    @patch("diagnostics.open_camera")
+    @patch("diagnostics.Segmenter", side_effect=OSError("private_path"))
+    def test_environment_privacy(self, model, opening):
+        report = compatibility()
+        opening.assert_not_called()
+        self.assertIn("加载失败", report["离线模型"])
+        self.assertNotIn("private_path", str(report))
+        if sys.platform == "win32":
+            self.assertIn("通过", report["账户加密"])
+
     def test_focus_feedback(self):
         cap = Mock()
         cap.get.return_value = 1

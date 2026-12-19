@@ -1,6 +1,6 @@
 # Windows 10 / 11 电脑解锁
 
-便携 EXE 版请先阅读 [运行及自检说明](portable/README.md)。以下命令适用于源码包。
+安装版与便携版请先阅读 [用户指南](../docs/guide.md) 和 [运行及自检说明](portable/README.md)。以下命令适用于源码包。
 
 解压整个包，双击本目录的 Setup.cmd。无需安装 Python。脚本在本机显示设备名称、状态和生物识别服务状态，打开“账户 → 登录选项”。它不会采集图像、修改安全策略、安装驱动或锁屏。若组织策略禁止脚本，按 Win + R 输入 `ms-settings:signinoptions` 即可直接进入。服务显示 Stopped 可能只是尚未按需启动。
 

@@ -17,3 +17,10 @@ __pycache__/
 !docs/dim.png
 !docs/trials.png
 !docs/multi.png
+!docs/diagnostics.png
+*.sqlite3
+*.sqlite3-*
+*.msi
+*.zip
+*.log
+*.wxs

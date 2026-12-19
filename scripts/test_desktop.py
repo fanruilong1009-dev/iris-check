@@ -45,6 +45,16 @@ def test():
         assert uid != DEFAULT
         home.tabs.setCurrentIndex(1)
         assert home.templates.rowCount() == 6
+        home.tabs.setCurrentIndex(6)
+        checks = home.diagnostics
+        checks.check.click()
+        until(lambda: checks.worker is None)
+        assert checks.copy.isEnabled() and "未启用" in checks.report
+        assert "加载通过" in checks.report and "演示用户" not in checks.report
+        assert not device.called
+        if os.getenv("DIAG_SCREENSHOT"):
+            app.processEvents()
+            assert home.grab().save(os.environ["DIAG_SCREENSHOT"])
         home.tabs.setCurrentIndex(5)
         page = home.accuracy
         page.demo.click()
@@ -112,6 +122,18 @@ def test():
             patch.object(home.vault, "slots", return_value={"l"}),
         ):
             w = Window(vault=home.vault, settings={"metrics": 0, "engine": 0, "eye": 0})
+            w.timer.stop()
+            w.worker.join(1)
+            w.ready = True
+            w.start("e")
+            w.rounds.append(object())
+            w.samples.append(object())
+            w.out.put_nowait("模拟断开")
+            w.tick()
+            assert not w.ready and w.mode is None and not w.rounds and not w.samples
+            assert not w.retry.isHidden() and not w.timer.isActive()
+            w.retry.click()
+            assert w.timer.isActive() and w.retry.isHidden() and w.mode is None
             w.timer.stop()
             w.ready = True
             w.start("b")

@@ -1,6 +1,7 @@
 """Only temporary, procedural test data. Windows runs the actual DPAPI adapter."""
 
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -34,6 +35,16 @@ class ProfileTests(unittest.TestCase):
             adapter = patch("vault.protect", substitute)
             adapter.start()
             self.addCleanup(adapter.stop)
+
+    def test_broken_database_untouched(self):
+        folder = self.root / "damaged"
+        folder.mkdir()
+        db = folder / "profiles.sqlite3"
+        original = b"invalid file" * 60
+        db.write_bytes(original)
+        with self.assertRaises(sqlite3.DatabaseError):
+            Vault(folder)
+        self.assertEqual(db.read_bytes(), original)
 
     def test_profiles(self):
         v = self.vault

@@ -222,7 +222,7 @@ def stream(demo, index, stop, config, out, request_focus=True):
             i += 1
             stop.wait(max(0, 0.08 - (time.monotonic() - started)))
     except (cv2.error, OSError, RuntimeError, ImportError, ValueError) as exc:
-        out.put("采集异常，请重启程序 · " + type(exc).__name__)
+        out.put("采集异常，请检查设备 · " + type(exc).__name__)
     finally:
         if cap is not None:
             cap.release()
@@ -279,22 +279,22 @@ class Window(QWidget):
         self.ready = False
         self.samples = []
         self.count = 0
-        self.stop = Event()
-        self.out = Queue(1)
+        self.index = index
+        self.request_focus = request_focus
         self.config = [(0, self.prefs["engine"], None, True, False)]
         self.challenge = None
         self.detector = None
         self.anchor = None
         self.deadline = None
         self.frames = FRAMES
-        self.setWindowTitle("Iris Check  •  v0.9")
+        self.setWindowTitle("Iris Check  •  v1.0 RC1")
         self.setStyleSheet(STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(16)
         top = QHBoxLayout()
         top.addWidget(label("Iris Check", "title"))
-        top.addWidget(label("   /   虹膜采集实验室     v0.9", "muted"))
+        top.addWidget(label("   /   虹膜采集实验室     v1.0 RC1", "muted"))
         top.addStretch()
         self.focus_status = label("等待设备", "muted")
         self.focus_status.setVisible(not demo)
@@ -435,6 +435,11 @@ class Window(QWidget):
             "先录入同一眼的模板。四步动作仅用于实验，不能证明真人在场。"
         )
         self.live.clicked.connect(lambda: self.start("l"))
+        self.retry = QPushButton("重新连接")
+        self.retry.setObjectName("primary")
+        self.retry.clicked.connect(self.reconnect)
+        self.retry.hide()
+        actions.addWidget(self.retry)
         self.cancel = QPushButton("取消")
         for btn in (self.bench, self.enroll, self.compare, self.live, self.cancel):
             actions.addWidget(btn)
@@ -469,13 +474,41 @@ class Window(QWidget):
         self.controls()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
+        self.begin_stream()
+
+    def begin_stream(self):
+        self.stop = Event()
+        self.out = Queue(1)
         self.timer.start(25)
         self.worker = Thread(
             target=stream,
-            args=(demo, index, self.stop, self.config, self.out, request_focus),
+            args=(
+                self.demo,
+                self.index,
+                self.stop,
+                self.config,
+                self.out,
+                self.request_focus,
+            ),
             daemon=True,
         )
         self.worker.start()
+
+    def reconnect(self):
+        if self.timer.isActive() or self.demo:
+            return
+        if self.worker.is_alive():
+            self.result.setText("正在释放设备，请稍后再试")
+            return
+        self.retry.hide()
+        self.invalidate()
+        self.times.clear()
+        self.telemetry.setText("等待画面")
+        self.focus_status.setText("正在连接")
+        self.hint.setText("请将一只眼睛置于中央")
+        self.feed.setText("正在重新连接摄像头…")
+        self.reset("重连后请重新开始采集")
+        self.begin_stream()
 
     def enrollment_hint(self, checked):
         self.reset("按 E 开始三轮录入，每轮重新取景" if checked else "已切换到单轮录入")
@@ -721,7 +754,11 @@ class Window(QWidget):
             return
         if isinstance(packet, str):
             self.timer.stop()
+            self.stop.set()
             self.ready = False
+            self.retry.setVisible(not self.demo)
+            self.telemetry.setText("无画面")
+            self.focus_status.setText("设备不可用")
             self.feed.setText(packet)
             self.hint.setText("采集已停止")
             self.reset("未保存本轮数据")

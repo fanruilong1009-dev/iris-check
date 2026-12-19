@@ -7,6 +7,7 @@ from pathlib import Path
 
 from accuracy import Accuracy
 from camera import STYLE, Window, label, panel
+from diagnostics import Diagnostics
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
@@ -36,7 +37,7 @@ QSpinBox,QDoubleSpinBox,QComboBox {border:1px solid #31455d; padding:7px; border
 QPushButton {min-height:18px;padding:8px 13px}
 QPushButton#danger {color:#ffac9f}
 QTabWidget::pane {border:0;border-top:1px solid #29374c}
-QTabBar::tab {background:#0b111b; padding:12px 22px;color:#99afc5; border-bottom:2px solid #0b111b}
+QTabBar::tab {background:#0b111b; padding:12px 15px;color:#99afc5; border-bottom:2px solid #0b111b}
 QTabBar::tab:selected {color:#70e8c7;border-bottom:2px solid #70e8c7;font-weight:600}
 QTableWidget {border:1px solid #223149;border-radius:8px;selection-background-color:#18473e; selection-color:#ddfff5}
 QHeaderView::section {background:#142337;color:#a9bfd4; border:0;padding:9px}
@@ -83,7 +84,7 @@ class Home(QWidget):
             Vault.local() if sys.platform == "win32" else Vault(None)
         )
         self.window = None
-        self.setWindowTitle("Iris Check  •  v0.9")
+        self.setWindowTitle("Iris Check  •  v1.0 RC1")
         self.setMinimumWidth(780)
         self.setStyleSheet(THEME)
         root = QVBoxLayout(self)
@@ -96,7 +97,7 @@ class Home(QWidget):
         title.addSpacing(8)
         title.addWidget(label("Iris Check", "title"))
         title.addStretch()
-        title.addWidget(label("●  离线运行    /    v0.9", "accent"))
+        title.addWidget(label("●  离线运行    /    v1.0 RC1", "accent"))
         root.addLayout(title)
         people = QHBoxLayout()
         people.addWidget(label("当前用户  ", "muted"))
@@ -116,6 +117,8 @@ class Home(QWidget):
         self.privacy_page()
         self.accuracy = Accuracy()
         self.tabs.addTab(self.accuracy, "精度评测")
+        self.diagnostics = Diagnostics()
+        self.tabs.addTab(self.diagnostics, "设备诊断")
         self.status = label("", "muted")
         root.addWidget(self.status)
         self.users.currentIndexChanged.connect(self.refresh)
@@ -477,6 +480,8 @@ class Home(QWidget):
             return
 
         def launch():
+            if not demo and self.diagnostics.worker is not None:
+                raise ValueError("请等待设备诊断结束后再使用摄像头")
             self.window = Window(
                 demo=demo,
                 index=self.index.value(),
@@ -498,6 +503,9 @@ class Home(QWidget):
         self.show()
 
     def closeEvent(self, event):
+        if self.diagnostics.worker is not None:
+            self.diagnostics.worker.stop.set()
+            self.diagnostics.worker.wait()
         if self.accuracy.worker is not None:
             self.accuracy.interrupt()
             self.accuracy.worker.wait()
@@ -505,6 +513,24 @@ class Home(QWidget):
         self.vault.db.close()
         QApplication.quit()
         super().closeEvent(event)
+
+
+def storage_error():
+    box = QMessageBox()
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle("本机档案不可用")
+    box.setText("无法打开本机档案，请检查当前账户、目录权限和磁盘空间。")
+    box.setInformativeText(
+        "请先保留原有数据。可关闭占用程序后重试，或进入不读写档案的合成演示。"
+    )
+    retry = box.addButton("重试", QMessageBox.AcceptRole)
+    demo = box.addButton("仅运行演示", QMessageBox.ActionRole)
+    close = box.addButton("退出", QMessageBox.RejectRole)
+    box.setDefaultButton(close)
+    box.exec()
+    if box.clickedButton() == retry:
+        return "retry"
+    return "demo" if box.clickedButton() == demo else "exit"
 
 
 def main():
@@ -517,15 +543,19 @@ def main():
     if not icon.exists():
         icon = root / "windows" / "portable" / "IrisCheck.ico"
     app.setWindowIcon(QIcon(str(icon)))
-    try:
-        home = Home()
-    except (OSError, sqlite3.Error, KeyError):
-        QMessageBox.critical(
-            None,
-            "数据目录不可用",
-            "无法打开本机档案。请检查当前账户的数据目录权限和数据库状态。",
-        )
-        return 22
+    while True:
+        try:
+            home = Home()
+            break
+        except (OSError, sqlite3.Error, KeyError):
+            choice = storage_error()
+            if choice == "retry":
+                continue
+            if choice == "demo":
+                app.setQuitOnLastWindowClosed(True)
+                home = Window(demo=True)
+                break
+            return 22
     home.show()
     return app.exec()
 
