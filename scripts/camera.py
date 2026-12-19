@@ -11,13 +11,14 @@ from threading import Event, Thread
 import cv2
 import numpy as np
 from challenge import PROMPTS, Challenge, Detector
-from iris import distance, require
+from iris import ROUND_DRIFT, combine_rounds, distance, require
 from optics import lighting, open_camera
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -272,6 +273,8 @@ class Window(QWidget):
         self.times = deque(maxlen=20)
         self.benchmark_rows = []
         self.refs = {}
+        self.rounds = []
+        self.round_expiry = None
         self.mode = None
         self.ready = False
         self.samples = []
@@ -284,14 +287,14 @@ class Window(QWidget):
         self.anchor = None
         self.deadline = None
         self.frames = FRAMES
-        self.setWindowTitle("Iris Check  •  v0.8")
+        self.setWindowTitle("Iris Check  •  v0.9")
         self.setStyleSheet(STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(16)
         top = QHBoxLayout()
         top.addWidget(label("Iris Check", "title"))
-        top.addWidget(label("   /   虹膜采集实验室     v0.8", "muted"))
+        top.addWidget(label("   /   虹膜采集实验室     v0.9", "muted"))
         top.addStretch()
         self.focus_status = label("等待设备", "muted")
         self.focus_status.setVisible(not demo)
@@ -439,7 +442,16 @@ class Window(QWidget):
         self.progress = bar()
         self.progress.setMaximum(self.frames)
         root.addWidget(self.progress)
-        root.addWidget(
+        footer = QHBoxLayout()
+        self.multi = QCheckBox("三轮录入")
+        self.multi.setToolTip(
+            "每轮重新取景并按 E。三轮间隔限时 120 秒，通过一致性检查后只保存一个模板。"
+        )
+        self.multi.toggled.connect(self.enrollment_hint)
+        footer.addWidget(self.multi)
+        footer.addStretch()
+        root.addLayout(footer)
+        footer.addWidget(
             label(
                 "演示使用合成图像，不调用摄像头，关闭后清除演示模板。"
                 if demo
@@ -465,15 +477,24 @@ class Window(QWidget):
         )
         self.worker.start()
 
+    def enrollment_hint(self, checked):
+        self.reset("按 E 开始三轮录入，每轮重新取景" if checked else "已切换到单轮录入")
+
     def controls(self):
-        idle = self.mode is None
+        idle = self.mode is None and not self.rounds
+        self.multi.setEnabled(idle)
+        self.enroll.setText(
+            f"第 {len(self.rounds) + 1} 轮   E"
+            if self.multi.isChecked()
+            else "录入   E"
+        )
         for btn in self.group.buttons():
             btn.setEnabled(idle)
         self.tracking.setEnabled(idle)
         self.light.setEnabled(idle)
         self.dim.setEnabled(idle)
         self.bench.setEnabled(idle and self.ready)
-        self.enroll.setEnabled(idle and self.ready)
+        self.enroll.setEnabled(self.mode is None and self.ready)
         self.compare.setEnabled(idle and self.ready)
         self.live.setEnabled(idle and self.ready)
         self.cancel.setEnabled(not idle)
@@ -502,7 +523,7 @@ class Window(QWidget):
         self.reset(f"每轮 {self.frames} 帧   ·   请确认眼别和取景位置")
 
     def start(self, mode):
-        if self.mode or not self.ready:
+        if self.mode or not self.ready or (self.rounds and mode != "e"):
             return
         self.invalidate()
         self.copy_result.hide()
@@ -549,7 +570,10 @@ class Window(QWidget):
                 message = "无法更新重试状态，本轮已取消"
         self.reset(message)
 
-    def reset(self, message):
+    def reset(self, message, *, keep_rounds=False):
+        if not keep_rounds:
+            self.rounds.clear()
+            self.round_expiry = None
         self.copy_result.hide()
         self.benchmark_rows.clear()
         self.stack.setCurrentIndex(0)
@@ -610,6 +634,30 @@ class Window(QWidget):
     def finish(self):
         try:
             code, n = fuse(self.samples)
+            quality = ""
+            if self.mode == "e":
+                if self.multi.isChecked():
+                    require(
+                        self.round_expiry is None
+                        or time.monotonic() < self.round_expiry,
+                        "三轮录入超时，已丢弃本组",
+                    )
+                    if len(self.rounds) == 1:
+                        require(
+                            distance(self.rounds[0], code) <= ROUND_DRIFT,
+                            "前两轮纹理不一致，请重新录入",
+                        )
+                    self.rounds.append(code)
+                    if len(self.rounds) < 3:
+                        self.round_expiry = time.monotonic() + 120
+                        self.reset(
+                            f"录入 {len(self.rounds)}/3 · 有效 {int(code[0].sum())} 列 · 请重新取景后按 E",
+                            keep_rounds=True,
+                        )
+                        return
+                    code, worst = combine_rounds(self.rounds)
+                    quality = f"三轮最大距离 {worst:.4f} · "
+                quality += f"有效 {int(code[0].sum())}/512 列"
             if self.mode == "l":
                 require(
                     self.challenge.done and time.monotonic() < self.deadline,
@@ -638,7 +686,11 @@ class Window(QWidget):
                 if self.mode == "l"
                 else "未测动作"
             )
-            self.reset(f"{prefix}   ·   {msg}    ·    融合 {n} 帧")
+            self.reset(
+                f"{msg} · {quality}"
+                if self.mode == "e"
+                else f"{prefix}   ·   {msg}    ·    融合 {n} 帧"
+            )
             self.progress.setValue(self.frames)
         except FileExistsError:
             self.reset("该眼已有模板，已阻止覆盖")
@@ -651,6 +703,9 @@ class Window(QWidget):
 
     def tick(self):
         now = time.monotonic()
+        if self.round_expiry is not None and now >= self.round_expiry:
+            self.reset("三轮录入超时，已丢弃本组")
+            return
         if self.mode == "l":
             try:
                 if self.deadline is not None:
@@ -766,7 +821,7 @@ class Window(QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
-            if self.mode:
+            if self.mode or self.rounds:
                 self.reset("已取消采集")
             else:
                 self.close()
@@ -781,6 +836,7 @@ class Window(QWidget):
         if self.owns_vault:
             self.vault.db.close()
         self.refs.clear()
+        self.rounds.clear()
         self.samples.clear()
         super().closeEvent(event)
 

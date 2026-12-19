@@ -195,13 +195,16 @@ class Vault:
         return code
 
     def audit(self, uid):
+        return {s: result[0] for s, result in self.inspect_slots(uid).items()}
+
+    def inspect_slots(self, uid):
         status = {}
         for slot in self.slots(uid):
             try:
-                self.read_template(uid, slot)
-                status[slot] = "校验通过"
+                code = self.read_template(uid, slot)
+                status[slot] = ("校验通过", f"{int(code[0].sum())} / {code.shape[1]}")
             except (OSError, ValueError, ImportError):
-                status[slot] = "异常或不可读"
+                status[slot] = ("异常或不可读", "—")
         return status
 
     def throttle(self, uid):

@@ -124,6 +124,33 @@ def distance(a, b):
     return align(a, b)[0]
 
 
+# Consistency between repeated acquisitions, never a login threshold.
+ROUND_DRIFT = 0.28
+
+
+def combine_rounds(codes):
+    """Align three independently fused rounds and retain only shared columns."""
+    require(len(codes) == 3, "三轮录入需要三个样本")
+    first, second, third = codes
+    d12, b = align(first, second)
+    d13, c = align(first, third)
+    d23 = distance(second, third)
+    worst = max(d12, d13, d23)
+    require(worst <= ROUND_DRIFT, "三轮纹理差异过大，请确认同一只眼后重新录入")
+    visible = first[0] & b[0] & c[0]
+    require(visible.sum() >= 150, "三轮共同可见区域不足，请减少遮挡并重试")
+    bits = np.stack([code[1:, visible] for code in (first, b, c)])
+    for i, j in ((0, 1), (0, 2), (1, 2)):
+        require(
+            np.mean(bits[i] != bits[j]) <= ROUND_DRIFT,
+            "三轮对齐后纹理不稳定，请重新录入",
+        )
+    merged = np.zeros_like(first)
+    merged[0] = visible
+    merged[1:, visible] = bits.sum(axis=0) >= 2
+    return merged, worst
+
+
 def run():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["quality", "enroll", "compare"])

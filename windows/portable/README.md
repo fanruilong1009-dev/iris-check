@@ -1,6 +1,6 @@
 # Windows x64 便携版
 
-最终用户只需要 IrisCheck-0.8.0-win-x64.zip。完整解压至较短的本机路径，例如 D:\Apps，保持 IrisCheck.exe 及其同级目录在一起。安装包不含真实虹膜图及用户模板。程序不注册服务、不请求管理员权限、不更改登录选项。无代码签名，部署前请核对归档的 SHA-256。遇到安全策略拦截时请联系管理员。
+最终用户只需要 IrisCheck-0.9.0-win-x64.zip。完整解压至较短的本机路径，例如 D:\Apps，保持 IrisCheck.exe 及其同级目录在一起。安装包不含真实虹膜图及用户模板。程序不注册服务、不请求管理员权限、不更改登录选项。无代码签名，部署前请核对归档的 SHA-256。遇到安全策略拦截时请联系管理员。
 
 ## 构建
 
@@ -15,7 +15,7 @@ fetch.py 从 python.org 和 PyPI 获取固定版本，build.py 在解包前再�
 
 ## 验证
 
-在 Windows PowerShell 中进入解压后的 IrisCheck 文件夹。以下自检会运行合成演示、30 帧评测、重试限制、AI 快速录入、随机动作比对及返回首页，模拟设备断开，并在临时目录测试 DPAPI。自检不会打开真实摄像头。第一条命令的退出码为 0 表示通过。
+在 Windows PowerShell 中进入解压后的 IrisCheck 文件夹。以下自检会运行合成演示、精度统计、三轮录入状态检查、30 帧评测、重试限制、AI 快速录入、随机动作比对及返回首页，模拟设备断开，并在临时目录测试 DPAPI。自检不会打开真实摄像头。第一条命令的退出码为 0 表示通过。
 
 ```powershell
 (Start-Process -FilePath .\IrisCheck.exe -ArgumentList '--self-test' -Wait -PassThru).ExitCode
@@ -24,3 +24,11 @@ fetch.py 从 python.org 和 PyPI 获取固定版本，build.py 在解包前再�
 ```
 
 需要详细的演示诊断时可运行 ` .\runtime\python.exe -IB -X utf8 .\scripts\test_desktop.py `。测试版在 Linux 离屏环境和 Wine 10 的 Windows x64 运行环境做过模拟验证，Wine 测试机加装了微软 UCRT。原生 Windows 10/11 的真实摄像头、显示缩放、系统权限以及不同用户的 DPAPI 隔离仍需实机验证。
+
+## 离线图片评测
+
+首页的“精度评测”支持合成样本和本地 CSV。也可在解压后的 IrisCheck 目录运行以下命令。使用真实授权样本时请预先选择实验阈值。详见源码包的 docs/evaluation.md。
+
+```powershell
+.\runtime\python.exe -IB -X utf8 .\scripts\evaluate.py --demo --threshold 0.25
+```

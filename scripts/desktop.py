@@ -5,6 +5,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from accuracy import Accuracy
 from camera import STYLE, Window, label, panel
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QIcon
@@ -31,7 +32,7 @@ from vault import DEFAULT, DEFAULTS, ENGINES, MAX_FAILURES, SLOTS, Vault
 THEME = (
     STYLE
     + """
-QSpinBox,QComboBox {border:1px solid #31455d; padding:7px; border-radius:6px}
+QSpinBox,QDoubleSpinBox,QComboBox {border:1px solid #31455d; padding:7px; border-radius:6px}
 QPushButton {min-height:18px;padding:8px 13px}
 QPushButton#danger {color:#ffac9f}
 QTabWidget::pane {border:0;border-top:1px solid #29374c}
@@ -82,7 +83,7 @@ class Home(QWidget):
             Vault.local() if sys.platform == "win32" else Vault(None)
         )
         self.window = None
-        self.setWindowTitle("Iris Check  •  v0.8")
+        self.setWindowTitle("Iris Check  •  v0.9")
         self.setMinimumWidth(780)
         self.setStyleSheet(THEME)
         root = QVBoxLayout(self)
@@ -95,7 +96,7 @@ class Home(QWidget):
         title.addSpacing(8)
         title.addWidget(label("Iris Check", "title"))
         title.addStretch()
-        title.addWidget(label("●  离线运行    /    v0.8", "accent"))
+        title.addWidget(label("●  离线运行    /    v0.9", "accent"))
         root.addLayout(title)
         people = QHBoxLayout()
         people.addWidget(label("当前用户  ", "muted"))
@@ -113,6 +114,8 @@ class Home(QWidget):
         self.history_page()
         self.settings_page()
         self.privacy_page()
+        self.accuracy = Accuracy()
+        self.tabs.addTab(self.accuracy, "精度评测")
         self.status = label("", "muted")
         root.addWidget(self.status)
         self.users.currentIndexChanged.connect(self.refresh)
@@ -186,13 +189,13 @@ class Home(QWidget):
 
     def storage_page(self):
         layout = self.page("模板管理")
-        self.templates = table(["引擎与眼别", "完整性检查", "操作"])
+        self.templates = table(["引擎与眼别", "完整性检查", "有效角度列", "操作"])
         self.templates.verticalHeader().setDefaultSectionSize(38)
         self.templates.setMinimumHeight(275)
         layout.addWidget(self.templates)
         layout.addWidget(
             label(
-                "异常时请先检查 Windows 账户和备份。撤销后须重新录入，历史保留。",
+                "有效列反映可用纹理范围，不能证明身份。异常时请先检查 Windows 账户和备份。",
                 "muted",
             )
         )
@@ -384,11 +387,11 @@ class Home(QWidget):
             self.purge_button.setEnabled(bool(total or enabled))
             self.show_retry()
         elif self.tabs.currentIndex() == 1:
-            status = self.vault.audit(uid)
+            status = self.vault.inspect_slots(uid)
             fill(
                 self.templates,
                 [
-                    (label, status.get(slot, "未录入"), "")
+                    (label, *status.get(slot, ("未录入", "—")), "")
                     for slot, label in SLOTS.items()
                 ],
             )
@@ -396,7 +399,7 @@ class Home(QWidget):
                 if slot in slots:
                     self.templates.setCellWidget(
                         i,
-                        2,
+                        3,
                         button("撤销模板", lambda s=slot: self.revoke(s), "danger"),
                     )
         elif self.tabs.currentIndex() == 2:
@@ -495,6 +498,9 @@ class Home(QWidget):
         self.show()
 
     def closeEvent(self, event):
+        if self.accuracy.worker is not None:
+            self.accuracy.interrupt()
+            self.accuracy.worker.wait()
         self.retry_timer.stop()
         self.vault.db.close()
         QApplication.quit()

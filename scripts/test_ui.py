@@ -48,8 +48,33 @@ def test(ai=False, fast=False):
         until(lambda: window.count > 1)
         window.cancel.click()
         assert not window.samples and not window.refs
+        if not (ai or fast):
+            window.multi.click()
+            window.enroll.click()
+            until(lambda: window.mode is None)
+            assert (
+                len(window.rounds) == 1
+                and not window.refs
+                and not window.compare.isEnabled()
+            )
+            window.cancel.click()
+            assert not window.rounds and not window.refs
+            for count in (1, 2):
+                window.enroll.click()
+                until(lambda: window.mode is None)
+                assert (
+                    len(window.rounds) == count
+                    and not window.refs
+                    and not window.tracking.isEnabled()
+                )
         window.enroll.click()
         until(lambda: window.mode is None)
+        if not (ai or fast):
+            print(window.result.text())
+            assert "三轮最大距离" in window.result.text() and not window.rounds
+            app.processEvents()
+            if os.getenv("MULTI_SCREENSHOT"):
+                assert window.grab().save(os.environ["MULTI_SCREENSHOT"])
         assert ("fast-l" if fast else "ai-l" if ai else "l") in window.refs, (
             window.result.text()
         )

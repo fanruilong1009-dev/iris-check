@@ -17,6 +17,7 @@ def run():
     if sys.argv[1:] == ["--self-test"]:
         os.environ.pop("HOME_SCREENSHOT", None)
         os.environ.pop("BENCH_SCREENSHOT", None)
+        os.environ.pop("TRIALS_SCREENSHOT", None)
         from test_desktop import test
 
         test()

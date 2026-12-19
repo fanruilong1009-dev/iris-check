@@ -101,6 +101,8 @@ def assemble(cache, app, zig):
         "optics",
         "segment",
         "desktop",
+        "accuracy",
+        "evaluate",
         "vault",
         "test_vault",
         "test_desktop",
@@ -161,4 +163,4 @@ if __name__ == "__main__":
     if app.exists():
         p.error("Choose a fresh output directory")
     assemble(args.cache, app, args.zig)
-    archive(app, app.parent / "IrisCheck-0.8.0-win-x64.zip")
+    archive(app, app.parent / "IrisCheck-0.9.0-win-x64.zip")

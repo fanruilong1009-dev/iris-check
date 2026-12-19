@@ -1,0 +1,37 @@
+{
+  "source": "synthetic",
+  "engine": "classic",
+  "threshold": 0.25,
+  "subjects": 3,
+  "references": 3,
+  "reference_images_per_template": 3,
+  "reference_failures": 0,
+  "probes": 6,
+  "probe_failures": 0,
+  "median_extraction_ms": 16.9,
+  "genuine": {
+    "attempts": 6,
+    "scored": 6,
+    "errors": 0,
+    "not_enrolled": 0,
+    "unscored": 0,
+    "fnmr": 0.0,
+    "eligible": 6,
+    "rejected_no_score": 0,
+    "trial_errors": 0,
+    "frr": 0.0
+  },
+  "impostor": {
+    "attempts": 12,
+    "scored": 12,
+    "errors": 0,
+    "not_enrolled": 0,
+    "unscored": 0,
+    "fmr": 0.0,
+    "eligible": 12,
+    "rejected_no_score": 0,
+    "trial_errors": 0,
+    "far": 0.0
+  },
+  "unlock_allowed": false
+}

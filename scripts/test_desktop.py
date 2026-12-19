@@ -3,12 +3,14 @@
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from demo import eye
 from desktop import Home, QApplication, QIcon, Window
 from PySide6.QtWidgets import QMessageBox
+from scan import analyze
 from vault import DEFAULT, Vault
 
 
@@ -43,6 +45,22 @@ def test():
         assert uid != DEFAULT
         home.tabs.setCurrentIndex(1)
         assert home.templates.rowCount() == 6
+        home.tabs.setCurrentIndex(5)
+        page = home.accuracy
+        page.demo.click()
+        until(lambda: page.worker is None)
+        assert page.report and page.report["source"] == "synthetic"
+        assert page.report["reference_images_per_template"] == 3
+        assert (
+            page.report["genuine"]["eligible"] == 6
+            and page.report["impostor"]["eligible"] == 12
+        )
+        assert page.copy.isEnabled()
+        app.processEvents()
+        if os.getenv("TRIALS_SCREENSHOT"):
+            assert home.grab().save(os.environ["TRIALS_SCREENSHOT"])
+        page.threshold.setValue(0.2)
+        assert not page.copy.isEnabled() and page.report is None
         home.tabs.setCurrentIndex(3)
         home.engine.setCurrentIndex(3)
         home.history.setChecked(True)
@@ -116,6 +134,25 @@ def test():
             assert "摄像头" in w.result.text() and "1920×1080" in w.result.text()
             assert "质检 0/30" in w.result.text() and not w.samples
             assert "自动对焦已开启" in w.result.text()
+            w.multi.click()
+            sample = analyze(frame[:, :, 1])
+            with patch.object(home.vault, "apply", return_value="已保存") as save:
+
+                def enroll():
+                    w.start("e")
+                    w.samples = [replace(sample) for _ in range(3)]
+                    w.finish()
+
+                enroll()
+                w.round_expiry = 0
+                w.tick()
+                assert not w.rounds and "超时" in w.result.text()
+                enroll()
+                enroll()
+                save.assert_not_called()
+                enroll()
+                save.assert_called_once()
+                assert not w.rounds and "三轮最大距离" in w.result.text()
             w.start("c")
             assert not w.light.isEnabled()
             rejected = (

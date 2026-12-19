@@ -125,6 +125,9 @@ class ProfileTests(unittest.TestCase):
         v.apply(DEFAULT, "e", "r", self.code)
         self.assertEqual(v.audit(uid), {"l": "校验通过"})
         self.assertEqual(v.audit(DEFAULT), {"r": "校验通过"})
+        self.assertEqual(
+            v.inspect_slots(DEFAULT)["r"][1], f"{int(self.code[0].sum())} / 512"
+        )
         invalid = self.code.copy()
         invalid[0] = False
         with self.assertRaises(ValueError):
